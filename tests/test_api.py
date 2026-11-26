@@ -11,6 +11,7 @@ from aiocamedomotic.errors import (
     CameDomoticServerNotFoundError,
     CameDomoticServerTimeoutError,
 )
+from aiocamedomotic.models import UpdateList
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import pytest
 
@@ -359,7 +360,7 @@ async def test_async_activate_scenario_not_initialized(hass):
 
 
 async def test_async_get_updates_success(hass):
-    """Test successful long-poll returns UpdateList."""
+    """Test successful long-poll returns UpdateList, using library defaults."""
     client = _make_client(hass)
     mock_api = AsyncMock()
     mock_update_list = MagicMock()
@@ -368,9 +369,25 @@ async def test_async_get_updates_success(hass):
     with patch(_PATCH_ASYNC_CREATE, return_value=mock_api):
         await client.async_connect()
 
-    result = await client.async_get_updates(timeout=60)
+    result = await client.async_get_updates()
     assert result is mock_update_list
-    mock_api.async_get_updates.assert_awaited_once_with(timeout=60)
+    # No timeout/server_timeout overrides: the library defaults (25s server
+    # window, 40s HTTP timeout) satisfy timeout >= server_timeout + 5
+    mock_api.async_get_updates.assert_awaited_once_with()
+
+
+async def test_async_get_updates_empty(hass):
+    """Test that an empty UpdateList (idle plant) is returned as-is."""
+    client = _make_client(hass)
+    mock_api = AsyncMock()
+    mock_api.async_get_updates.return_value = UpdateList()
+
+    with patch(_PATCH_ASYNC_CREATE, return_value=mock_api):
+        await client.async_connect()
+
+    result = await client.async_get_updates()
+    assert isinstance(result, UpdateList)
+    assert len(result) == 0
 
 
 async def test_async_get_updates_auth_error(hass):
@@ -400,7 +417,7 @@ async def test_async_get_updates_server_error(hass):
 
 
 async def test_async_get_updates_timeout_error(hass):
-    """Test CameDomoticServerTimeoutError raises TimeoutError subclass."""
+    """Test CameDomoticServerTimeoutError (server did not answer) is translated."""
     client = _make_client(hass)
     mock_api = AsyncMock()
     mock_api.async_get_updates.side_effect = CameDomoticServerTimeoutError("timeout")
@@ -718,6 +735,61 @@ async def test_async_set_loadsctrl_relay_enabled_not_initialized(hass):
         await client.async_set_loadsctrl_relay_enabled(
             _mock_loadsctrl_relay_obj(), enabled=True
         )
+
+
+# --- async_reconnect ---
+
+
+async def test_async_reconnect_replaces_session(hass):
+    """Test reconnect creates the new session before disposing the old one."""
+    client = _make_client(hass)
+    old_api = AsyncMock()
+    new_api = AsyncMock()
+
+    with patch(_PATCH_ASYNC_CREATE, return_value=old_api):
+        await client.async_connect()
+
+    async def _create(*args, **kwargs):
+        # The old session is still in place while the new one is created
+        assert client._api is old_api
+        old_api.async_dispose.assert_not_awaited()
+        return new_api
+
+    with patch(_PATCH_ASYNC_CREATE, side_effect=_create):
+        await client.async_reconnect()
+
+    assert client._api is new_api
+    old_api.async_dispose.assert_awaited_once()
+    new_api.async_dispose.assert_not_awaited()
+
+
+async def test_async_reconnect_failure_keeps_old_session(hass):
+    """Test that a failed reconnect keeps the old session untouched."""
+    client = _make_client(hass)
+    old_api = AsyncMock()
+
+    with patch(_PATCH_ASYNC_CREATE, return_value=old_api):
+        await client.async_connect()
+
+    with (
+        patch(_PATCH_ASYNC_CREATE, side_effect=CameDomoticServerNotFoundError("x")),
+        pytest.raises(CameDomoticApiClientCommunicationError),
+    ):
+        await client.async_reconnect()
+
+    assert client._api is old_api
+    old_api.async_dispose.assert_not_awaited()
+
+
+async def test_async_reconnect_when_not_connected(hass):
+    """Test reconnect without an existing session just connects."""
+    client = _make_client(hass)
+    new_api = AsyncMock()
+
+    with patch(_PATCH_ASYNC_CREATE, return_value=new_api):
+        await client.async_reconnect()
+
+    assert client._api is new_api
 
 
 # --- async_dispose ---

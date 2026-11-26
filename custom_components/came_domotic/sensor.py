@@ -617,11 +617,21 @@ class CameDomoticScenarioStatusSensor(CameDomoticEntity, SensorEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        """Track status transitions to update last_triggered."""
+        """Track status transitions to update last_triggered.
+
+        Server updates are state snapshots, so the short-lived TRIGGERED
+        state may be skipped (OFF -> ACTIVE): that also counts as a trigger.
+        """
         scenario = self.coordinator.data.scenarios.get(self._scenario_id)
         if scenario is not None:
             current_status = scenario.scenario_status.name
-            if current_status == "TRIGGERED" and self._previous_status != "TRIGGERED":
+            entered_triggered = (
+                current_status == "TRIGGERED" and self._previous_status != "TRIGGERED"
+            )
+            skipped_triggered = (
+                current_status == "ACTIVE" and self._previous_status == "OFF"
+            )
+            if entered_triggered or skipped_triggered:
                 self._last_triggered = dt_util.utcnow()
             self._previous_status = current_status
         super()._handle_coordinator_update()
