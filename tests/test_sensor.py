@@ -16,6 +16,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.helpers import entity_registry as er
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.came_domotic.const import DOMAIN
@@ -724,6 +725,53 @@ async def test_scenario_status_sensor_last_triggered_on_transition(hass):
     state = hass.states.get("sensor.came_server_good_morning_status")
     assert state.state == "TRIGGERED"
     assert state.attributes["last_triggered"] is not None
+
+
+@pytest.mark.parametrize(
+    ("initial", "new", "expect_triggered"),
+    [
+        # Server updates are snapshots: TRIGGERED may be skipped entirely
+        ("OFF", "ACTIVE", True),
+        ("TRIGGERED", "ACTIVE", False),
+        ("ACTIVE", "ACTIVE", False),
+        ("ACTIVE", "OFF", False),
+    ],
+)
+async def test_scenario_status_sensor_last_triggered_snapshot(
+    hass, initial, new, expect_triggered
+):
+    """Test last_triggered when the TRIGGERED snapshot may have been skipped."""
+    scenarios = [_mock_scenario(10, "Good Morning", scenario_status=initial)]
+    config_entry = await _setup_entry(
+        hass,
+        mock_zones=[],
+        mock_analog_sensors=[],
+        mock_analog_inputs=[],
+        mock_scenarios=scenarios,
+    )
+    coordinator = config_entry.runtime_data.coordinator
+
+    async def _push(status):
+        scenario = _mock_scenario(10, "Good Morning", scenario_status=status)
+        coordinator.async_set_updated_data(
+            CameDomoticServerData(
+                server_info=_mock_server_info(), scenarios={scenario.id: scenario}
+            )
+        )
+        await hass.async_block_till_done()
+
+    # Establish the previous status through a coordinator update
+    await _push(initial)
+    state = hass.states.get("sensor.came_server_good_morning_status")
+    first_triggered = state.attributes["last_triggered"]
+
+    await _push(new)
+    state = hass.states.get("sensor.came_server_good_morning_status")
+    assert state.state == new
+    if expect_triggered:
+        assert state.attributes["last_triggered"] is not None
+    else:
+        assert state.attributes["last_triggered"] == first_triggered
 
 
 async def test_no_scenario_status_sensors(hass):

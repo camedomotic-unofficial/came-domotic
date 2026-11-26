@@ -68,10 +68,12 @@ class CameDomoticApiClientAuthenticationError(
 class CameDomoticApiClientTimeoutError(
     CameDomoticApiClientCommunicationError,
 ):
-    """Exception for request timeouts.
+    """Exception for request timeouts (the server did not answer at all).
 
-    On an idle plant this is the normal outcome of a long-poll call
-    (no updates within the timeout window), not a server failure.
+    For long-poll calls this is an anomaly, not an idle plant: since
+    aiocamedomotic 1.16 a quiet long-poll window returns an empty
+    UpdateList instead. Updates may have been lost, so callers should
+    resynchronize the full state before polling again.
     """
 
 
@@ -684,28 +686,42 @@ class CameDomoticApiClient:
         return latency_ms
 
     @_translate_errors
-    async def async_get_updates(self, timeout: int = 120) -> UpdateList:
+    async def async_get_updates(self) -> UpdateList:
         """Long-poll the CAME server for device state changes.
 
-        Blocks until the server reports one or more state changes or the
-        timeout expires. On timeout the library raises
-        CameDomoticServerTimeoutError, translated to
-        CameDomoticApiClientTimeoutError by this wrapper: on an idle plant
-        this is the expected outcome, not a failure.
+        Uses the library defaults: the server holds the request open for up
+        to 25 seconds and answers as soon as at least one update exists, with
+        a 40-second HTTP timeout. If nothing changes within the window, an
+        empty UpdateList is returned: the normal outcome on an idle plant.
 
-        Args:
-            timeout: Maximum seconds to wait for updates from the server.
+        Only one call at a time may run on the underlying CameDomoticAPI
+        instance (a concurrent call raises RuntimeError).
 
         Returns:
-            An UpdateList containing all pending device updates.
+            An UpdateList with the pending device updates, possibly empty.
         """
         assert self._api is not None  # noqa: S101  # nosec B101
-        _LOGGER.debug("Starting long-poll for updates (timeout=%ds)", timeout)
+        _LOGGER.debug("Starting long-poll for updates")
         start = time.monotonic()
-        result = await self._api.async_get_updates(timeout=timeout)
+        result = await self._api.async_get_updates()
         elapsed = time.monotonic() - start
-        _LOGGER.debug("Long-poll returned updates after %.1fs", elapsed)
+        _LOGGER.debug(
+            "Long-poll returned %d update(s) after %.1fs", len(result), elapsed
+        )
         return result
+
+    async def async_reconnect(self) -> None:
+        """Replace the API session with a fresh one (new login).
+
+        The new session is created before the old one is disposed, so other
+        callers (e.g. the ping coordinator) never see a disconnected client.
+        If connecting fails, the old session is kept.
+        """
+        _LOGGER.debug("Reconnecting to CAME server at %s", self._host)
+        old_api = self._api
+        await self.async_connect()
+        if old_api is not None:
+            await old_api.async_dispose()
 
     async def async_dispose(self) -> None:
         """Clean up the API connection."""
