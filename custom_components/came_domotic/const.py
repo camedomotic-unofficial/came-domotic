@@ -19,15 +19,17 @@ CONF_TOPOLOGY_IMPORTED = "topology_imported"
 # Icons
 ICON = "mdi:home-automation"
 
-# Long-polling defaults
-DEFAULT_LONG_POLL_TIMEOUT = 120  # seconds to wait for server-side changes
-RECONNECT_DELAY = 5  # seconds to wait before retrying after a connection error
-UPDATE_THROTTLE_DELAY = 1  # seconds to wait between long-poll iterations
+# Long-polling. The server/HTTP timeouts use the aiocamedomotic defaults (25s
+# server window, 40s HTTP timeout). The server discards unread updates after
+# about 30s, so every pause between two long-poll calls must stay well below
+# ~25s.
+RECONNECT_DELAY = 5  # seconds to back off after a long-poll error, before resync
+UPDATE_THROTTLE_DELAY = 1  # seconds to wait after a non-empty batch of updates
 
-# Session recycling: the CAME server tracks a command sequence (cseq) per
-# session. HA sessions can run for weeks/months, causing very high cseq values.
-# The server is likely not built for such long-running sessions, so we recycle
-# periodically to reset the cseq counter.
+# Session recycling: the library numbers commands (cseq) with a per-session
+# counter that only resets on login. HA sessions can run for weeks/months, and
+# the server is likely not built for such long-running sessions, so we
+# periodically log in again to keep the session (and its counter) fresh.
 SESSION_RECYCLE_THRESHOLD = 900  # recycle API session after this many long-poll calls
 
 # Ping coordinator: interval between server connectivity/latency checks.

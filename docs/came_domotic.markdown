@@ -239,10 +239,14 @@ Individual device entities (lights, covers, climate zones, etc.) appear as child
 The integration uses a **push-based** update mechanism:
 
 1. On startup, a full data fetch retrieves all device states from the server.
-2. A background **long-polling** task continuously listens for incremental state changes. When the server reports a change, the affected entities update immediately.
+2. A background **long-polling** task continuously listens for incremental state changes. The server holds each request open for up to 25 seconds and answers as soon as something changes, so the affected entities update immediately. If nothing changes in that window, the integration simply asks again: a quiet plant is normal and does not produce warnings or availability changes.
 3. A separate **ping coordinator** monitors server connectivity every 60 seconds (every 10 seconds when disconnected).
 
 This means state changes made through the CAME system (physical buttons, other clients) are reflected in Home Assistant within seconds, without waiting for a polling interval.
+
+The server reports the **current state** of each changed device, not every intermediate step: if a device changes several times in quick succession, only its latest state may be delivered. For example, a scenario can go from Off straight to Active without a Triggered state ever being reported; the scenario status sensor still records this as a trigger in its `last_triggered` attribute.
+
+If a long-poll request fails (for example, the server does not answer in time), some updates may have been lost. The integration logs a warning, waits a few seconds, performs a full data refresh to resynchronize all entities, and then resumes listening for changes.
 
 If the server becomes unreachable, all entities are marked as unavailable. When connectivity is restored, a full data refresh is performed and the long-poll loop resumes automatically.
 
@@ -606,6 +610,7 @@ automation:
 ### State changes are not reflected
 
 - State changes from the CAME server are delivered via long-polling and typically appear within less than 1 second, but could take a bit more.
+- Occasional `Long-poll failed ... resynchronizing` warnings in the log are harmless: the integration performs a full data refresh automatically. Frequent ones usually point to network or server issues.
 - If updates seem stuck (for example, energy meter readings that stop changing), use the **Force refresh** action (`came_domotic.force_refresh`) to perform a full data sync without restarting the integration.
 - If a force refresh does not help, reload the integration: go to {% my integrations title="**Settings** > **Devices & services**" %}, open the CAME Domotic integration and select **Reload** from its three-dot menu. From an automation or script, you can do the same with the `homeassistant.reload_config_entry` action, targeting any entity or device of the integration.
 

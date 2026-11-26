@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
 from aiocamedomotic.auth import Auth
@@ -16,6 +17,7 @@ from aiocamedomotic.models import (
     Relay,
     ThermoZone,
     Timer,
+    UpdateList,
 )
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -30,6 +32,7 @@ from custom_components.came_domotic.api import (
 )
 from custom_components.came_domotic.const import (
     DOMAIN,
+    RECONNECT_DELAY,
     SESSION_RECYCLE_THRESHOLD,
 )
 from custom_components.came_domotic.coordinator import (
@@ -46,6 +49,19 @@ from .const import MOCK_CONFIG
 _API_CLIENT = "custom_components.came_domotic.api.CameDomoticApiClient"
 
 _MOCK_AUTH = create_autospec(Auth, instance=True)
+
+# The bypass_get_data fixture patches start_long_poll; lifecycle tests restore
+# the real implementation from this reference.
+_REAL_START_LONG_POLL = CameDomoticDataUpdateCoordinator.start_long_poll
+
+
+def _mock_update_list(*, has_plant_update=False, updates=None):
+    """Return a mock UpdateList that is non-empty (len() == 1)."""
+    update_list = MagicMock()
+    update_list.__len__.return_value = 1
+    update_list.has_plant_update = has_plant_update
+    update_list.get_typed_by_device_type.return_value = updates or []
+    return update_list
 
 
 def _real_thermo_zone(
@@ -486,6 +502,11 @@ async def test_start_and_stop_long_poll(hass):
         assert coordinator._long_poll_task is None
 
 
+async def _block_forever(*args, **kwargs):
+    """Stand-in for a long-poll loop that runs until cancelled."""
+    await asyncio.Event().wait()
+
+
 async def test_start_long_poll_already_running(hass):
     """Test that starting long-poll when already running logs warning."""
     config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
@@ -519,7 +540,7 @@ async def test_start_long_poll_already_running(hass):
         patch.object(
             CameDomoticDataUpdateCoordinator,
             "_async_long_poll_loop",
-            new_callable=AsyncMock,
+            side_effect=_block_forever,
         ),
     ):
         await hass.config_entries.async_setup(config_entry.entry_id)
@@ -527,6 +548,7 @@ async def test_start_long_poll_already_running(hass):
 
         coordinator = config_entry.runtime_data.coordinator
         first_task = coordinator._long_poll_task
+        assert not first_task.done()
 
         # Starting again should not create a second task
         coordinator.start_long_poll()
@@ -546,6 +568,131 @@ async def test_stop_long_poll_when_not_running(hass, bypass_get_data):
     coordinator = config_entry.runtime_data.coordinator
     # Should not raise
     await coordinator.stop_long_poll()
+
+
+class _PollTracker:
+    """Fake async_get_updates that blocks and tracks concurrent polls."""
+
+    def __init__(self, cleanup_delay: float = 0) -> None:
+        self.active = 0
+        self.max_active = 0
+        self.started = 0
+        self.cleanup_delay = cleanup_delay
+        self.poll_started = asyncio.Event()
+
+    async def __call__(self, *args, **kwargs):
+        self.active += 1
+        self.started += 1
+        self.max_active = max(self.max_active, self.active)
+        self.poll_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            # Simulate slow cleanup of the cancelled HTTP request
+            if self.cleanup_delay:
+                await asyncio.sleep(self.cleanup_delay)
+            self.active -= 1
+
+
+async def _wait_for_poll(tracker: _PollTracker) -> None:
+    """Wait until the tracker sees a new poll start."""
+    await asyncio.wait_for(tracker.poll_started.wait(), timeout=2)
+    tracker.poll_started.clear()
+
+
+async def test_restart_while_stopping_never_overlaps_polls(hass, bypass_get_data):
+    """Test that a restart during a pending stop waits for the old poll to end."""
+    tracker = _PollTracker(cleanup_delay=0.05)
+    with (
+        patch.object(
+            CameDomoticDataUpdateCoordinator, "start_long_poll", _REAL_START_LONG_POLL
+        ),
+        patch(f"{_API_CLIENT}.async_get_updates", new=tracker),
+    ):
+        config_entry = await _setup_entry(hass)
+        coordinator = config_entry.runtime_data.coordinator
+        await _wait_for_poll(tracker)
+        first_task = coordinator._long_poll_task
+
+        # Stop is in progress (old poll still cleaning up) when start is called
+        stop = hass.async_create_task(coordinator.stop_long_poll())
+        await asyncio.sleep(0)
+        assert coordinator._long_poll_task is None
+        coordinator.start_long_poll()
+        second_task = coordinator._long_poll_task
+        assert second_task is not None
+        assert second_task is not first_task
+
+        await stop
+        assert first_task.done()
+        await _wait_for_poll(tracker)
+
+        # The new poller took over, and two polls never ran at the same time
+        assert tracker.started == 2
+        assert tracker.active == 1
+        assert tracker.max_active == 1
+
+        await hass.config_entries.async_unload(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert second_task.done()
+    assert tracker.active == 0
+
+
+async def test_start_long_poll_restarts_finished_task(hass, bypass_get_data):
+    """Test that a loop that exited on its own (e.g. auth error) can restart."""
+    with patch.object(
+        CameDomoticDataUpdateCoordinator, "start_long_poll", _REAL_START_LONG_POLL
+    ):
+        with patch(
+            f"{_API_CLIENT}.async_get_updates",
+            side_effect=CameDomoticApiClientAuthenticationError("Bad auth"),
+        ):
+            config_entry = await _setup_entry(hass)
+            coordinator = config_entry.runtime_data.coordinator
+            first_task = coordinator._long_poll_task
+            await asyncio.wait([first_task])
+
+        tracker = _PollTracker()
+        with patch(f"{_API_CLIENT}.async_get_updates", new=tracker):
+            coordinator.start_long_poll()
+            assert coordinator._long_poll_task is not first_task
+            await _wait_for_poll(tracker)
+            assert tracker.active == 1
+            await coordinator.stop_long_poll()
+
+    assert tracker.active == 0
+
+
+async def test_reload_keeps_a_single_poller(hass, bypass_get_data):
+    """Test that reloading the entry never runs two long polls at once."""
+    tracker = _PollTracker(cleanup_delay=0.05)
+    with (
+        patch.object(
+            CameDomoticDataUpdateCoordinator, "start_long_poll", _REAL_START_LONG_POLL
+        ),
+        patch(f"{_API_CLIENT}.async_get_updates", new=tracker),
+    ):
+        config_entry = await _setup_entry(hass)
+        await _wait_for_poll(tracker)
+        old_coordinator = config_entry.runtime_data.coordinator
+        old_task = old_coordinator._long_poll_task
+
+        assert await hass.config_entries.async_reload(config_entry.entry_id)
+        await hass.async_block_till_done()
+        await _wait_for_poll(tracker)
+
+        # The old poll was fully stopped before the new entry started polling
+        assert old_task.done()
+        assert config_entry.runtime_data.coordinator is not old_coordinator
+        assert tracker.started == 2
+        assert tracker.active == 1
+        assert tracker.max_active == 1
+
+        await hass.config_entries.async_unload(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert tracker.active == 0
 
 
 # --- _async_long_poll_loop ---
@@ -596,13 +743,13 @@ async def test_long_poll_loop_incremental_update(hass):
     mock_update.name = "Living Room"
     mock_update.raw_data = {"act_id": 1, "temp_dec": 225}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.has_plant_update = False
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     call_count = 0
 
-    async def _fake_get_updates(timeout=120):
+    async def _fake_get_updates():
         nonlocal call_count
         call_count += 1
         if call_count == 1:
@@ -636,12 +783,12 @@ async def test_long_poll_loop_plant_update_triggers_full_refresh(hass, bypass_ge
 
     coordinator = config_entry.runtime_data.coordinator
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.has_plant_update = True
 
     call_count = 0
 
-    async def _fake_get_updates(timeout=120):
+    async def _fake_get_updates():
         nonlocal call_count
         call_count += 1
         if call_count == 1:
@@ -686,134 +833,202 @@ async def test_long_poll_loop_auth_error_triggers_reauth(hass, bypass_get_data):
     mock_reauth.assert_called_once_with(hass)
 
 
-async def test_long_poll_loop_comm_error_retries(hass, bypass_get_data):
-    """Test that communication errors are retried after delay."""
+async def _setup_entry(hass):
+    """Set up a config entry (with bypass_get_data active) and return it."""
     config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
     config_entry.add_to_hass(hass)
-
     await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
-
-    coordinator = config_entry.runtime_data.coordinator
-
-    call_count = 0
-
-    async def _fake_get_updates(timeout=120):
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            raise CameDomoticApiClientCommunicationError("Connection lost")
-        raise asyncio.CancelledError
-
-    with (
-        patch.object(
-            coordinator.api, "async_get_updates", side_effect=_fake_get_updates
-        ),
-        patch("custom_components.came_domotic.coordinator.asyncio.sleep") as mock_sleep,
-        pytest.raises(asyncio.CancelledError),
-    ):
-        await coordinator._async_long_poll_loop()
-
-    # Should have slept with RECONNECT_DELAY (5s) after the comm error
-    mock_sleep.assert_any_call(5)
-    assert call_count == 2
+    return config_entry
 
 
-async def test_long_poll_loop_generic_error_retries(hass, bypass_get_data):
-    """Test that generic API errors are retried after delay."""
-    config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
-    config_entry.add_to_hass(hass)
-
-    await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-
-    coordinator = config_entry.runtime_data.coordinator
-
-    call_count = 0
-
-    async def _fake_get_updates(timeout=120):
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            raise CameDomoticApiClientError("Generic error")
-        raise asyncio.CancelledError
-
-    with (
-        patch.object(
-            coordinator.api, "async_get_updates", side_effect=_fake_get_updates
-        ),
-        patch("custom_components.came_domotic.coordinator.asyncio.sleep") as mock_sleep,
-        pytest.raises(asyncio.CancelledError),
-    ):
-        await coordinator._async_long_poll_loop()
-
-    mock_sleep.assert_any_call(5)
-    assert call_count == 2
-
-
-async def test_long_poll_loop_timeout_repolls_without_backoff(hass, bypass_get_data):
-    """Test that a long-poll timeout re-polls immediately, not as a failure."""
-    config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
-    config_entry.add_to_hass(hass)
-
-    await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-
+async def test_long_poll_loop_empty_result_has_no_side_effects(
+    hass, bypass_get_data, caplog
+):
+    """Test that an empty UpdateList (idle plant) just re-polls."""
+    config_entry = await _setup_entry(hass)
     coordinator = config_entry.runtime_data.coordinator
     count_before = coordinator._long_poll_count
+    data_before = coordinator.data
+    caplog.clear()
 
     call_count = 0
 
-    async def _fake_get_updates(timeout=120):
+    async def _fake_get_updates():
         nonlocal call_count
         call_count += 1
-        if call_count == 1:
-            raise CameDomoticApiClientTimeoutError("idle plant")
+        if call_count <= 2:
+            return UpdateList()
         raise asyncio.CancelledError
 
     with (
         patch.object(
             coordinator.api, "async_get_updates", side_effect=_fake_get_updates
         ),
+        patch.object(coordinator, "_async_update_data") as mock_update_data,
+        patch.object(coordinator, "async_set_updated_data") as mock_set_data,
+        patch.object(config_entry, "async_start_reauth") as mock_reauth,
         patch("custom_components.came_domotic.coordinator.asyncio.sleep") as mock_sleep,
         pytest.raises(asyncio.CancelledError),
     ):
         await coordinator._async_long_poll_loop()
 
-    # Timeout must re-poll immediately: no RECONNECT_DELAY, no throttle sleep
+    # Re-polled immediately: no back-off, no throttle, no refresh, no push
+    assert call_count == 3
     mock_sleep.assert_not_called()
-    assert call_count == 2
-    # A timeout is a completed cseq call: it counts toward session recycling
-    assert coordinator._long_poll_count == count_before + 1
-    # And it must not affect availability (ping coordinator owns that)
+    mock_update_data.assert_not_called()
+    mock_set_data.assert_not_called()
+    mock_reauth.assert_not_called()
+    assert coordinator.data is data_before
+    # Availability is untouched (the ping coordinator owns it)
     assert coordinator.server_available is True
+    # Each empty window is a completed call: it counts toward session recycling
+    assert coordinator._long_poll_count == count_before + 2
+    assert not [
+        r
+        for r in caplog.records
+        if r.levelno >= logging.WARNING and r.name.startswith("custom_components")
+    ]
 
 
-async def test_long_poll_loop_timeouts_trigger_session_recycle(hass, bypass_get_data):
-    """Test that timeouts alone eventually trigger session recycling."""
-    config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
-    config_entry.add_to_hass(hass)
-
-    await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-
+async def test_long_poll_loop_empty_results_trigger_session_recycle(
+    hass, bypass_get_data
+):
+    """Test that empty results alone eventually trigger session recycling."""
+    config_entry = await _setup_entry(hass)
     coordinator = config_entry.runtime_data.coordinator
     coordinator._long_poll_count = SESSION_RECYCLE_THRESHOLD - 1
 
     mock_recycle = AsyncMock(side_effect=asyncio.CancelledError)
     with (
-        patch.object(
-            coordinator.api,
-            "async_get_updates",
-            side_effect=CameDomoticApiClientTimeoutError("idle plant"),
-        ),
+        patch.object(coordinator.api, "async_get_updates", return_value=UpdateList()),
         patch.object(coordinator, "_async_recycle_session", mock_recycle),
         pytest.raises(asyncio.CancelledError),
     ):
         await coordinator._async_long_poll_loop()
 
-    # The timeout pushed the count to the threshold, triggering the recycle
+    # The empty result pushed the count to the threshold, triggering the recycle
     mock_recycle.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        CameDomoticApiClientTimeoutError("server did not answer"),
+        CameDomoticApiClientCommunicationError("Connection lost"),
+        CameDomoticApiClientError("Generic error"),
+    ],
+    ids=["server_timeout", "communication", "generic"],
+)
+async def test_long_poll_loop_error_backs_off_then_resyncs(
+    hass, bypass_get_data, caplog, error
+):
+    """Test that a long-poll error backs off, does a full refresh, and resumes."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+    count_before = coordinator._long_poll_count
+
+    events: list[str] = []
+    call_count = 0
+
+    async def _fake_get_updates():
+        nonlocal call_count
+        call_count += 1
+        events.append("poll")
+        if call_count == 1:
+            raise error
+        raise asyncio.CancelledError
+
+    async def _fake_sleep(delay):
+        events.append(f"sleep({delay})")
+
+    async def _fake_update_data():
+        events.append("refresh")
+        return coordinator.data
+
+    with (
+        patch.object(
+            coordinator.api, "async_get_updates", side_effect=_fake_get_updates
+        ),
+        patch.object(coordinator, "_async_update_data", side_effect=_fake_update_data),
+        patch.object(coordinator, "async_set_updated_data") as mock_set_data,
+        patch(
+            "custom_components.came_domotic.coordinator.asyncio.sleep",
+            side_effect=_fake_sleep,
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await coordinator._async_long_poll_loop()
+
+    # Short back-off (well under the ~25s update retention), then resync,
+    # then polling resumes
+    assert events == ["poll", f"sleep({RECONNECT_DELAY})", "refresh", "poll"]
+    assert RECONNECT_DELAY < 25
+    mock_set_data.assert_called_once_with(coordinator.data)
+    # A failed call does not count toward session recycling
+    assert coordinator._long_poll_count == count_before
+    assert "Long-poll failed" in caplog.text
+    assert any(
+        r.levelno == logging.WARNING and "Long-poll failed" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+async def test_long_poll_loop_resync_failure_keeps_polling(hass, bypass_get_data):
+    """Test that a failed resync keeps stale data and polling continues."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+    data_before = coordinator.data
+
+    call_count = 0
+
+    async def _fake_get_updates():
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise CameDomoticApiClientTimeoutError("server did not answer")
+        raise asyncio.CancelledError
+
+    with (
+        patch.object(
+            coordinator.api, "async_get_updates", side_effect=_fake_get_updates
+        ),
+        patch.object(
+            coordinator, "_async_update_data", side_effect=UpdateFailed("down")
+        ),
+        patch("custom_components.came_domotic.coordinator.asyncio.sleep"),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await coordinator._async_long_poll_loop()
+
+    assert call_count == 2
+    assert coordinator.data is data_before
+
+
+async def test_long_poll_loop_resync_auth_failure_triggers_reauth(
+    hass, bypass_get_data
+):
+    """Test that an auth failure during the resync triggers reauth and exits."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+
+    with (
+        patch.object(
+            coordinator.api,
+            "async_get_updates",
+            side_effect=CameDomoticApiClientTimeoutError("server did not answer"),
+        ) as mock_get_updates,
+        patch.object(
+            coordinator, "_async_update_data", side_effect=ConfigEntryAuthFailed("x")
+        ),
+        patch.object(config_entry, "async_start_reauth") as mock_reauth,
+        patch("custom_components.came_domotic.coordinator.asyncio.sleep"),
+    ):
+        # Returns (does not raise) after starting reauth
+        await coordinator._async_long_poll_loop()
+
+    mock_reauth.assert_called_once_with(hass)
+    assert mock_get_updates.await_count == 1
 
 
 async def test_long_poll_loop_throttle_between_updates(hass, bypass_get_data):
@@ -826,13 +1041,13 @@ async def test_long_poll_loop_throttle_between_updates(hass, bypass_get_data):
 
     coordinator = config_entry.runtime_data.coordinator
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.has_plant_update = False
     mock_update_list.get_typed_by_device_type.return_value = []
 
     call_count = 0
 
-    async def _fake_get_updates(timeout=120):
+    async def _fake_get_updates():
         nonlocal call_count
         call_count += 1
         if call_count == 1:
@@ -862,12 +1077,12 @@ async def test_long_poll_loop_plant_update_auth_failure(hass, bypass_get_data):
 
     coordinator = config_entry.runtime_data.coordinator
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.has_plant_update = True
 
     call_count = 0
 
-    async def _fake_get_updates(timeout=120):
+    async def _fake_get_updates():
         nonlocal call_count
         call_count += 1
         if call_count == 1:
@@ -883,13 +1098,15 @@ async def test_long_poll_loop_plant_update_auth_failure(hass, bypass_get_data):
             "_async_update_data",
             side_effect=ConfigEntryAuthFailed("Bad auth"),
         ),
+        patch.object(config_entry, "async_start_reauth") as mock_reauth,
         patch("custom_components.came_domotic.coordinator.asyncio.sleep"),
     ):
         # Should return (exit loop) on auth failure, not raise
         await coordinator._async_long_poll_loop()
 
-    # Only one call to get_updates — loop exited after auth failure
+    # Only one call to get_updates — loop exited after starting reauth
     assert call_count == 1
+    mock_reauth.assert_called_once_with(hass)
 
 
 async def test_long_poll_loop_plant_update_refresh_failure(hass, bypass_get_data):
@@ -902,12 +1119,12 @@ async def test_long_poll_loop_plant_update_refresh_failure(hass, bypass_get_data
 
     coordinator = config_entry.runtime_data.coordinator
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.has_plant_update = True
 
     call_count = 0
 
-    async def _fake_get_updates(timeout=120):
+    async def _fake_get_updates():
         nonlocal call_count
         call_count += 1
         if call_count == 1:
@@ -1038,7 +1255,7 @@ async def test_merge_updates_known_zone(hass):
     mock_update.name = "Living Room"
     mock_update.raw_data = {"act_id": 1, "temp_dec": 250}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -1091,7 +1308,7 @@ async def test_merge_updates_unknown_zone_ignored(hass):
     mock_update = MagicMock()
     mock_update.act_id = 999  # unknown zone
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -1145,7 +1362,7 @@ async def test_merge_updates_preserves_fields_not_in_update(hass):
     mock_update.name = "Living Room"
     mock_update.raw_data = {"act_id": 1, "temp_dec": 300}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -1211,7 +1428,7 @@ async def test_merge_updates_known_scenario(hass):
     mock_update.name = "Good Morning"
     mock_update.raw_data = {"id": 10, "status": 1}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -1270,7 +1487,7 @@ async def test_merge_updates_unknown_scenario_ignored(hass):
     mock_update = MagicMock()
     mock_update.id = 999  # unknown scenario
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -1280,7 +1497,7 @@ async def test_merge_updates_unknown_scenario_ignored(hass):
     assert 10 in coordinator.data.scenarios
 
 
-# --- Session recycling (cseq reset) ---
+# --- Session recycling ---
 
 
 async def test_session_recycle_after_threshold(hass, bypass_get_data):
@@ -1294,13 +1511,13 @@ async def test_session_recycle_after_threshold(hass, bypass_get_data):
     coordinator = config_entry.runtime_data.coordinator
     coordinator._long_poll_count = SESSION_RECYCLE_THRESHOLD
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.has_plant_update = False
     mock_update_list.get_typed_by_device_type.return_value = []
 
     call_count = 0
 
-    async def _fake_get_updates(timeout=120):
+    async def _fake_get_updates():
         nonlocal call_count
         call_count += 1
         if call_count == 1:
@@ -1312,11 +1529,8 @@ async def test_session_recycle_after_threshold(hass, bypass_get_data):
             coordinator.api, "async_get_updates", side_effect=_fake_get_updates
         ),
         patch.object(
-            coordinator.api, "async_dispose", new_callable=AsyncMock
-        ) as mock_dispose,
-        patch.object(
-            coordinator.api, "async_connect", new_callable=AsyncMock
-        ) as mock_connect,
+            coordinator.api, "async_reconnect", new_callable=AsyncMock
+        ) as mock_reconnect,
         patch.object(
             coordinator,
             "_async_update_data",
@@ -1328,8 +1542,7 @@ async def test_session_recycle_after_threshold(hass, bypass_get_data):
     ):
         await coordinator._async_long_poll_loop()
 
-    mock_dispose.assert_awaited_once()
-    mock_connect.assert_awaited_once()
+    mock_reconnect.assert_awaited_once()
     mock_update_data.assert_awaited_once()
     # Counter was reset to 0 by recycle, then incremented by the successful call
     assert coordinator._long_poll_count == 1
@@ -1381,13 +1594,13 @@ async def test_session_recycle_comm_error_retries(hass, bypass_get_data):
             raise CameDomoticApiClientCommunicationError("Connection lost")
         # Second call succeeds
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.has_plant_update = False
     mock_update_list.get_typed_by_device_type.return_value = []
 
     updates_call_count = 0
 
-    async def _fake_get_updates(timeout=120):
+    async def _fake_get_updates():
         nonlocal updates_call_count
         updates_call_count += 1
         if updates_call_count == 1:
@@ -1427,13 +1640,13 @@ async def test_no_recycle_below_threshold(hass, bypass_get_data):
     coordinator = config_entry.runtime_data.coordinator
     coordinator._long_poll_count = SESSION_RECYCLE_THRESHOLD - 2
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.has_plant_update = False
     mock_update_list.get_typed_by_device_type.return_value = []
 
     call_count = 0
 
-    async def _fake_get_updates(timeout=120):
+    async def _fake_get_updates():
         nonlocal call_count
         call_count += 1
         if call_count == 1:
@@ -1445,14 +1658,14 @@ async def test_no_recycle_below_threshold(hass, bypass_get_data):
             coordinator.api, "async_get_updates", side_effect=_fake_get_updates
         ),
         patch.object(
-            coordinator.api, "async_dispose", new_callable=AsyncMock
-        ) as mock_dispose,
+            coordinator.api, "async_reconnect", new_callable=AsyncMock
+        ) as mock_reconnect,
         patch("custom_components.came_domotic.coordinator.asyncio.sleep"),
         pytest.raises(asyncio.CancelledError),
     ):
         await coordinator._async_long_poll_loop()
 
-    mock_dispose.assert_not_called()
+    mock_reconnect.assert_not_called()
     # Count incremented by 1 successful call, still below threshold
     assert coordinator._long_poll_count == SESSION_RECYCLE_THRESHOLD - 1
 
@@ -1467,13 +1680,13 @@ async def test_long_poll_count_only_increments_on_success(hass, bypass_get_data)
 
     coordinator = config_entry.runtime_data.coordinator
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.has_plant_update = False
     mock_update_list.get_typed_by_device_type.return_value = []
 
     call_count = 0
 
-    async def _fake_get_updates(timeout=120):
+    async def _fake_get_updates():
         nonlocal call_count
         call_count += 1
         if call_count == 1:
@@ -1510,12 +1723,12 @@ async def test_plant_update_does_not_reset_long_poll_count(hass, bypass_get_data
     coordinator = config_entry.runtime_data.coordinator
     coordinator._long_poll_count = 500
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.has_plant_update = True
 
     call_count = 0
 
-    async def _fake_get_updates(timeout=120):
+    async def _fake_get_updates():
         nonlocal call_count
         call_count += 1
         if call_count == 1:
@@ -1620,7 +1833,7 @@ async def test_merge_updates_known_opening(hass):
     mock_update.name = "Living Room Shutter"
     mock_update.raw_data = {"open_act_id": 100, "status": 1}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -1670,7 +1883,7 @@ async def test_merge_updates_unknown_opening_ignored(hass):
     mock_update = MagicMock()
     mock_update.open_act_id = 999  # unknown opening
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -1721,7 +1934,7 @@ async def test_merge_updates_preserves_opening_fields_not_in_update(hass):
     mock_update.name = "Living Room Shutter"
     mock_update.raw_data = {"open_act_id": 100, "status": 2}  # CLOSING
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -1810,7 +2023,7 @@ async def test_merge_updates_known_light(hass):
     mock_update.name = "Hallway Light"
     mock_update.raw_data = {"act_id": 300, "status": 1}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -1860,7 +2073,7 @@ async def test_merge_updates_unknown_light_ignored(hass):
     mock_update = MagicMock()
     mock_update.act_id = 999  # unknown light
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -1911,7 +2124,7 @@ async def test_merge_updates_preserves_light_fields_not_in_update(hass):
     mock_update.name = "Living Room Dimmer"
     mock_update.raw_data = {"act_id": 301, "status": 1}  # ON
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -1998,7 +2211,7 @@ async def test_merge_updates_known_digital_input(hass):
     mock_update.name = "Front Door Sensor"
     mock_update.raw_data = {"act_id": 400, "status": 0, "utc_time": 1700000001}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -2047,7 +2260,7 @@ async def test_merge_updates_unknown_digital_input_ignored(hass):
     mock_update = MagicMock()
     mock_update.act_id = 999  # unknown digital input
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -2098,7 +2311,7 @@ async def test_merge_updates_preserves_digital_input_fields_not_in_update(hass):
     mock_update.name = "Front Door Sensor"
     mock_update.raw_data = {"act_id": 400, "status": 0}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -2621,7 +2834,7 @@ async def test_merge_updates_known_relay(hass):
     mock_update.name = "Pump Control"
     mock_update.raw_data = {"act_id": 600, "status": 1}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -2671,7 +2884,7 @@ async def test_merge_updates_unknown_relay_ignored(hass):
     mock_update = MagicMock()
     mock_update.act_id = 999  # unknown relay
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -2722,7 +2935,7 @@ async def test_merge_updates_preserves_relay_fields_not_in_update(hass):
     mock_update.name = "Heating Relay"
     mock_update.raw_data = {"act_id": 601, "status": 1}  # ON
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -2796,7 +3009,7 @@ async def test_merge_updates_known_analog_input(hass):
     mock_update.name = "Garden Thermometer"
     mock_update.raw_data = {"act_id": 800, "value": 250}  # 25.0 °C
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -2847,7 +3060,7 @@ async def test_merge_updates_unknown_analog_input_ignored(hass):
     mock_update.name = "Unknown Sensor"
     mock_update.raw_data = {"act_id": 999, "value": 50}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -2899,7 +3112,7 @@ async def test_merge_updates_preserves_analog_input_fields_not_in_update(hass):
     mock_update.name = "Basement Hygrometer"
     mock_update.raw_data = {"act_id": 801, "value": 70}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -2977,7 +3190,7 @@ async def test_merge_updates_known_timer(hass):
     mock_update.name = "Morning Timer"
     mock_update.raw_data = {"id": 900, "enabled": 0}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -3030,7 +3243,7 @@ async def test_merge_updates_unknown_timer_ignored(hass):
     mock_update.name = "Unknown Timer"
     mock_update.raw_data = {"id": 999, "enabled": 1}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     # Should not raise
@@ -3083,7 +3296,7 @@ async def test_merge_updates_preserves_timer_fields_not_in_update(hass):
     mock_update.name = "Weekend Timer"
     mock_update.raw_data = {"id": 901, "enabled": 1}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -3183,7 +3396,7 @@ async def test_merge_updates_known_energy_meter(hass):
         "last_month_avg": 430,
     }
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -3211,7 +3424,7 @@ async def test_merge_updates_unknown_energy_meter_ignored(hass):
     mock_update.name = "Unknown Meter"
     mock_update.raw_data = {"id": 999, "instant_power": 1}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     # Should not raise
@@ -3337,7 +3550,7 @@ async def test_merge_updates_known_loadsctrl_meter(hass):
     mock_update.name = "Load Controller"
     mock_update.raw_data = {"id": 100, "power": 2500}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -3363,7 +3576,7 @@ async def test_merge_updates_unknown_loadsctrl_meter_ignored(hass):
     mock_update.name = "Unknown Controller"
     mock_update.raw_data = {"id": 999, "power": 1}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     # Should not raise
@@ -3387,7 +3600,7 @@ async def test_merge_updates_known_loadsctrl_relay(hass):
     mock_update.name = "Oven"
     mock_update.raw_data = {"id": 201, "detached": 1, "enabled": 1}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     coordinator._merge_updates(mock_update_list)
@@ -3413,7 +3626,7 @@ async def test_merge_updates_unknown_loadsctrl_relay_ignored(hass):
     mock_update.name = "Unknown Load"
     mock_update.raw_data = {"id": 999, "detached": 1}
 
-    mock_update_list = MagicMock()
+    mock_update_list = _mock_update_list()
     mock_update_list.get_typed_by_device_type.return_value = [mock_update]
 
     # Should not raise
