@@ -1,6 +1,6 @@
 ---
 name: ha-blog-review
-description: Review new posts on the Home Assistant contributors blog (https://contributors.home-assistant.io/blog/) for deprecations, breaking changes and new APIs that affect this integration, record a verdict for each post in the ledger, and plan the resulting work. Use when the user runs /ha-blog-review, asks to check the HA developer/contributors blog, or acts on the monthly "unreviewed Home Assistant contributors blog posts" issue.
+description: Review new posts on the Home Assistant contributors blog (https://contributors.home-assistant.io/blog/) for deprecations, breaking changes and new APIs that affect this integration, record a verdict for each post in the ledger, and plan the resulting work. Use when the user runs /ha-blog-review, asks to check the HA developer/contributors blog, or acts on the monthly "Home Assistant contributors blog review" reminder issue.
 ---
 
 # Home Assistant contributors blog review
@@ -17,7 +17,8 @@ concrete, prioritized plan.
 - `.claude/skills/ha-blog-review/ledger.json`: one entry per post, keyed by
   the post URL (the RSS `guid`). Never edit it by hand; use `record`.
 - `.github/workflows/ha-blog-reminder.yml`: monthly job that opens or updates
-  the reminder issue listing unread posts.
+  the reminder issue listing unread posts and open entries. It runs while
+  either list is non-empty, so open entries are reminded even in quiet months.
 
 ## Verdicts
 
@@ -113,7 +114,8 @@ they are recorded as `done` or `not-relevant`.
 
 8. **Commit.** Commit the ledger update on the branch and open a PR labeled
    `ci`, following the PR rules in `CLAUDE.md`. Once it merges, close the open
-   reminder issue (title "Unreviewed Home Assistant contributors blog posts"),
+   reminder issue (title "Home Assistant contributors blog review", or the
+   older "Unreviewed Home Assistant contributors blog posts"),
    if there is one.
 
 ## Notes

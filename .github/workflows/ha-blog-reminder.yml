@@ -1,8 +1,10 @@
 name: HA blog reminder
 
 # Monthly check of the Home Assistant contributors blog. If posts are missing
-# from the review ledger, open (or refresh) a single reminder issue. The review
-# itself is done with the /ha-blog-review Claude Code skill.
+# from the review ledger, or earlier reviews left items open (action-needed or
+# watch), open a single reminder issue, or refresh it and comment on it (an
+# edited body alone sends no notification). The review itself is done with the
+# /ha-blog-review Claude Code skill.
 
 on:
   schedule:
@@ -14,11 +16,11 @@ permissions:
   issues: write
 
 env:
-  ISSUE_TITLE: Unreviewed Home Assistant contributors blog posts
+  ISSUE_TITLE: Home Assistant contributors blog review
 
 jobs:
   remind:
-    name: Check for unreviewed blog posts
+    name: Check for unreviewed posts and open items
     runs-on: ubuntu-latest
     steps:
       - name: Check out the repository
@@ -29,19 +31,23 @@ jobs:
         run: python3 scripts/ha_blog.py issue-body > "$RUNNER_TEMP/body.md"
 
       - name: Open or update the reminder issue
-        if: steps.diff.outputs.unseen != '0'
+        if: steps.diff.outputs.unseen != '0' || steps.diff.outputs.open != '0'
         env:
           GH_TOKEN: ${{ github.token }}
+          UNSEEN: ${{ steps.diff.outputs.unseen }}
+          OPEN: ${{ steps.diff.outputs.open }}
         run: |
           number=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" \
             --json number,title --jq ".[] | select(.title == \"$ISSUE_TITLE\") | .number" | head -n1)
           if [ -n "$number" ]; then
             gh issue edit "$number" --body-file "$RUNNER_TEMP/body.md"
+            gh issue comment "$number" --body \
+              "Monthly reminder: $UNSEEN unreviewed post(s), $OPEN open item(s). The list above is up to date."
             echo "Updated issue #$number"
           else
             gh issue create --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/body.md"
           fi
 
       - name: Nothing to review
-        if: steps.diff.outputs.unseen == '0'
-        run: echo "All blog posts are in the ledger."
+        if: steps.diff.outputs.unseen == '0' && steps.diff.outputs.open == '0'
+        run: echo "All blog posts are in the ledger and no item is open."

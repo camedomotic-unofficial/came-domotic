@@ -2,6 +2,120 @@
   "feed": "https://contributors.home-assistant.io/blog/rss.xml",
   "posts": [
     {
+      "url": "https://contributors.home-assistant.io/blog/2026/12/01/new-integrations-go-to-the-marketplace/",
+      "date": "2026-12-01",
+      "title": "New integrations now go to the Home Assistant Marketplace",
+      "verdict": "not-relevant",
+      "reason": "Policy for new Core integration PRs. This is a custom integration already distributed outside Core (HACS).",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/30/infrared-receiver-signal-callbacks/",
+      "date": "2026-11-30",
+      "title": "Infrared receiver signal callbacks now return a bool",
+      "verdict": "not-relevant",
+      "reason": "No infrared receiver support.",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/25/leave-readme-sections-out-of-the-marketplace/",
+      "date": "2026-11-25",
+      "title": "Leave part of your README out of the Marketplace",
+      "verdict": "watch",
+      "reason": "Optional: wrap the README 'Installation' section (HACS custom repository + manual steps) in <!-- ha-marketplace:exclude-start/end --> markers so the Marketplace page hides it. Harmless on older versions, no min-HA bump needed.",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/25/frontend-component-updates-2026.12/",
+      "date": "2026-11-25",
+      "title": "Frontend component updates in 2026.12",
+      "verdict": "not-relevant",
+      "reason": "Frontend only.",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/25/cover-tilt-position/",
+      "date": "2026-11-25",
+      "title": "Cover entities can describe their tilt position",
+      "verdict": "not-relevant",
+      "reason": "cover.py only offers OPEN_TILT/CLOSE_TILT/STOP_TILT (no SET_TILT_POSITION, no tilt position), has no attributes named like the new properties and does not override capability_attributes.",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/24/vacuum-delete-segments-issue/",
+      "date": "2026-11-24",
+      "title": "Deleting the vacuum segments changed repair issue",
+      "verdict": "not-relevant",
+      "reason": "No vacuum platform.",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/24/dashboard-cards-zip-files/",
+      "date": "2026-11-24",
+      "title": "Dashboard cards can ship as a ZIP file",
+      "verdict": "not-relevant",
+      "reason": "No dashboard card shipped; frontend/Marketplace packaging only.",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/19/device-info-mapping/",
+      "date": "2026-11-19",
+      "title": "Dict-style access to device info is deprecated",
+      "verdict": "action-needed",
+      "reason": "Already warning on HA 2026.12 (verified): __init__.py:190 unpacks **gateway_device_info(entry) into async_get_or_create, logging one warning per field at every setup. async_get_or_create_from_info needs HA 2026.11 (min is 2026.8), so either keep a plain kwargs dict in entity.py used for both DeviceInfo(**kw) and async_get_or_create(**kw), or bump min HA to 2026.11. Tests have no dict-style DeviceInfo access.",
+      "deadline": "2027.12",
+      "ref": "#159",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/17/multicast-plugin-deprecation/",
+      "date": "2026-11-17",
+      "title": "The multicast plugin is being deprecated",
+      "verdict": "not-relevant",
+      "reason": "Supervisor apps only.",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/13/update-failed-unreachable/",
+      "date": "2026-11-13",
+      "title": "Log unreachable devices at info level with UpdateFailedUnreachable",
+      "verdict": "watch",
+      "reason": "Optional: coordinator.py:235 raises UpdateFailed (after a WARNING log) for every CameDomoticApiClientError; raise UpdateFailedUnreachable for CameDomoticApiClientCommunicationError instead (log-when-unavailable). Class exists only in HA >= 2026.12 (checked core tags), so needs min-HA bump or an import fallback.",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/10/device-info-constants/",
+      "date": "2026-11-10",
+      "title": "Deprecated device info constants",
+      "verdict": "not-relevant",
+      "reason": "None of the deprecated ATTR_* device info constants are imported in custom_components/ or tests/ (services.py defines its own ATTR_NAME).",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/10/bluetooth-plain-device-info/",
+      "date": "2026-11-10",
+      "title": "Plain device info dicts are deprecated in Bluetooth data updates",
+      "verdict": "not-relevant",
+      "reason": "No Bluetooth.",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/09/button-event-types-revised/",
+      "date": "2026-11-09",
+      "title": "Revised standard event types for button event entities",
+      "verdict": "not-relevant",
+      "reason": "No event platform.",
+      "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/06/live-dashboard-demos-on-any-page/",
+      "date": "2026-11-06",
+      "title": "Live dashboard demos on any web page",
+      "verdict": "not-relevant",
+      "reason": "Frontend only.",
+      "reviewed": "2026-12-03"
+    },
+    {
       "url": "https://contributors.home-assistant.io/blog/2026/11/06/apps-fewer-default-capabilities/",
       "date": "2026-11-06",
       "title": "Apps will lose four default Linux capabilities",
@@ -90,6 +204,14 @@
       "reviewed": "2026-11-06"
     },
     {
+      "url": "https://contributors.home-assistant.io/blog/2026/10/21/target-exclude/",
+      "date": "2026-10-21",
+      "title": "Targets can exclude entities",
+      "verdict": "done",
+      "reason": "Only targeted action is set_timer_timetable, registered with platform.async_register_entity_service (switch.py:132), so HA resolves the target and applies exclude. Other actions use config_entry_id, not targets.",
+      "reviewed": "2026-12-03"
+    },
+    {
       "url": "https://contributors.home-assistant.io/blog/2026/10/21/form-fields-visible/",
       "date": "2026-10-21",
       "title": "Show form fields based on other fields",
@@ -101,10 +223,10 @@
       "url": "https://contributors.home-assistant.io/blog/2026/10/20/integration-categories/",
       "date": "2026-10-20",
       "title": "Integrations have categories now",
-      "verdict": "action-needed",
-      "reason": "Add the optional `categories` key to manifest.json (HACS action warns when missing, fails on unknown category). Pick from the core category list.",
+      "verdict": "done",
+      "reason": "manifest.json declares categories (building_automation, lighting_systems, thermostats_heating) (#162).",
       "ref": "#160",
-      "reviewed": "2026-11-06"
+      "reviewed": "2026-12-03"
     },
     {
       "url": "https://contributors.home-assistant.io/blog/2026/10/19/auth-providers-opt-in-mfa/",
@@ -135,9 +257,10 @@
       "date": "2026-10-13",
       "title": "DeviceInfo is now a dataclass",
       "verdict": "action-needed",
-      "reason": "entity.py sets self._attr_device_info['translation_key'/'translation_placeholders'] via the dict compatibility layer (to be deprecated), and __init__.py unpacks **gateway_device_info(). Pass translation fields to the DeviceInfo constructor now; switch to async_get_or_create_from_info once min HA >= 2026.11.",
+      "reason": "translation_key/translation_placeholders now passed to the DeviceInfo constructor (#162). Remaining: __init__.py unpacks **gateway_device_info(), which warns since 2026.12; tracked together with the device-info-mapping post.",
+      "deadline": "2027.12",
       "ref": "#159",
-      "reviewed": "2026-11-06"
+      "reviewed": "2026-12-03"
     },
     {
       "url": "https://contributors.home-assistant.io/blog/2026/10/12/new-entity-lifecycle-hooks/",
@@ -274,10 +397,10 @@
       "url": "https://contributors.home-assistant.io/blog/2026/08/24/device-registry-follow-up-changes/",
       "date": "2026-08-24",
       "title": "More device registry deprecations, new helpers and validation",
-      "verdict": "action-needed",
-      "reason": "Already migrated to via_device_id + async_get_device_id_by_identifier (#137). But that helper exists only in HA >= 2026.8, while hacs.json still declares homeassistant 2025.6.0: bump the minimum version.",
+      "verdict": "done",
+      "reason": "hacs.json minimum raised to 2026.8.0, which ships async_get_device_id_by_identifier (#162).",
       "ref": "#158",
-      "reviewed": "2026-11-06"
+      "reviewed": "2026-12-03"
     },
     {
       "url": "https://contributors.home-assistant.io/blog/2026/08/19/device-registry-websocket-api-changes/",
@@ -340,9 +463,9 @@
       "url": "https://contributors.home-assistant.io/blog/2026/06/30/new-unit-enumerators/",
       "date": "2026-06-30",
       "title": "Introducing new unit enumerators",
-      "verdict": "watch",
-      "reason": "sensor.py uses PERCENTAGE as a unit (humidity), deprecated in favor of UnitOfRatio.PERCENTAGE (HA 2026.7+). Switch when min HA >= 2026.7, e.g. together with the min-version bump.",
-      "reviewed": "2026-11-06"
+      "verdict": "action-needed",
+      "reason": "Unblocked: min HA is now 2026.8 and UnitOfRatio exists since 2026.7 (checked 2026.8.0 const.py). sensor.py:89,139 still use PERCENTAGE; switch to UnitOfRatio.PERCENTAGE. No warning logged yet on 2026.12.",
+      "reviewed": "2026-12-03"
     },
     {
       "url": "https://contributors.home-assistant.io/blog/2026/06/30/async-initialize-triggers-home-assistant-start-deprecated/",
