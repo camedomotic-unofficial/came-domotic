@@ -108,7 +108,7 @@ Pattern for adding new platforms:
 
 ## Home Assistant contributors blog review
 
-Deprecations and breaking changes in HA core are announced on the contributors blog (`https://contributors.home-assistant.io/blog/`). Run `/ha-blog-review` (skill in `.claude/skills/ha-blog-review/`) to review new posts. Each post gets a verdict in `.claude/skills/ha-blog-review/ledger.json`, managed by `scripts/ha_blog.py`. The `ha-blog-reminder` workflow opens a reminder issue monthly when posts are missing from the ledger. When raising the minimum HA version in `hacs.json`, check `python scripts/ha_blog.py open`: several `watch` items are waiting on that bump.
+Deprecations and breaking changes in HA core are announced on the contributors blog (`https://contributors.home-assistant.io/blog/`). Run `/ha-blog-review` (skill in `.claude/skills/ha-blog-review/`) to review new posts. Each post gets a verdict in `.claude/skills/ha-blog-review/ledger.json`, managed by `scripts/ha_blog.py`. The `ha-blog-reminder` workflow opens a reminder issue monthly when posts are missing from the ledger or `action-needed`/`watch` entries are still open. When raising the minimum HA version in `hacs.json`, check `python scripts/ha_blog.py open`: several `watch` items are waiting on that bump.
 
 ## Logging
 

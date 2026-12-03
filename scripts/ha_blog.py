@@ -180,25 +180,30 @@ def cmd_open(args: argparse.Namespace) -> int:
 
 
 def cmd_issue_body(args: argparse.Namespace) -> int:
-    """Print the reminder issue body; expose the unseen count to GitHub Actions."""
+    """Print the reminder issue body; expose the counts to GitHub Actions."""
     ledger = load_ledger()
     new_posts = unseen(fetch_feed(args.feed_file), ledger)
+    pending = open_entries(ledger)
     lines = [
         f"There are **{len(new_posts)}** Home Assistant contributors blog post(s) "
-        "not yet reviewed for this integration.",
+        f"not yet reviewed and **{len(pending)}** open item(s) from earlier "
+        "reviews.",
         "",
-        "Run `/ha-blog-review` in Claude Code to triage them and update the "
-        "ledger (`.claude/skills/ha-blog-review/ledger.json`). This issue is "
-        "updated monthly and can be closed once the ledger is up to date.",
+        "Run `/ha-blog-review` in Claude Code to triage new posts, re-check the "
+        "open items and update the ledger "
+        "(`.claude/skills/ha-blog-review/ledger.json`). Close this issue after "
+        "the review: it is opened again next month while posts are unreviewed "
+        "or items are still open.",
         "",
         "## Unreviewed posts",
         "",
     ]
+    if not new_posts:
+        lines.append("None.")
     lines += [
         f"- {p['date']} [{p['title']}]({p['url']}) ({', '.join(p['categories'])})"
         for p in new_posts
     ]
-    pending = open_entries(ledger)
     if pending:
         lines += ["", "## Still open from earlier reviews", ""]
         for entry in pending:
@@ -213,7 +218,7 @@ def cmd_issue_body(args: argparse.Namespace) -> int:
     print("\n".join(lines))
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as handle:
-            handle.write(f"unseen={len(new_posts)}\n")
+            handle.write(f"unseen={len(new_posts)}\nopen={len(pending)}\n")
     return 0
 
 
