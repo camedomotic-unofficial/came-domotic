@@ -109,8 +109,15 @@ they are recorded as `done` or `not-relevant`.
    - a proposal for grouping the work (e.g. bundle changes that depend on the
      same minimum-HA bump).
 
-   Ask before creating GitHub issues for action items. They are public. Once
-   an issue exists, put its number in the entry's `ref`.
+   Propose the GitHub issues, then ask before creating them. They are public.
+   - Every `action-needed` entry gets its own issue (or joins an existing one
+     for the same change, e.g. two posts about the same code).
+   - `watch` entries waiting on a minimum-HA bump join the open issue that
+     tracks that bump as a checklist item, instead of getting their own.
+   - Optional `watch` entries get an issue only when they describe a concrete
+     change; speculative ideas stay in the ledger only.
+
+   Once an issue exists, put its number in the entry's `ref`.
 
 8. **Commit.** Commit the ledger update on the branch and open a PR labeled
    `ci`, following the PR rules in `CLAUDE.md`. Once it merges, close the open

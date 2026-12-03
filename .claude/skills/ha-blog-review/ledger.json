@@ -23,6 +23,7 @@
       "title": "Leave part of your README out of the Marketplace",
       "verdict": "watch",
       "reason": "Optional: wrap the README 'Installation' section (HACS custom repository + manual steps) in <!-- ha-marketplace:exclude-start/end --> markers so the Marketplace page hides it. Harmless on older versions, no min-HA bump needed.",
+      "ref": "#171",
       "reviewed": "2026-12-03"
     },
     {
@@ -81,6 +82,7 @@
       "title": "Log unreachable devices at info level with UpdateFailedUnreachable",
       "verdict": "watch",
       "reason": "Optional: coordinator.py:235 raises UpdateFailed (after a WARNING log) for every CameDomoticApiClientError; raise UpdateFailedUnreachable for CameDomoticApiClientCommunicationError instead (log-when-unavailable). Class exists only in HA >= 2026.12 (checked core tags), so needs min-HA bump or an import fallback.",
+      "ref": "#170",
       "reviewed": "2026-12-03"
     },
     {
@@ -193,6 +195,7 @@
       "title": "Config entry functions now return None",
       "verdict": "watch",
       "reason": "__init__.py async_setup_entry/async_unload_entry return bool. Still supported for custom integrations, no deprecation. Optional cleanup once min HA >= 2026.11: return None and use async_unload_platforms_or_raise.",
+      "ref": "#169",
       "reviewed": "2026-11-06"
     },
     {
@@ -327,6 +330,7 @@
       "title": "Shared config flow abort reasons are translated centrally",
       "verdict": "watch",
       "reason": "strings.json keeps reauth_successful/reconfigure_successful abort keys; async_update_reload_and_abort uses the central domain on 2026.10+. Remove those keys once min HA >= 2026.10.",
+      "ref": "#169",
       "reviewed": "2026-11-06"
     },
     {
@@ -465,6 +469,7 @@
       "title": "Introducing new unit enumerators",
       "verdict": "action-needed",
       "reason": "Unblocked: min HA is now 2026.8 and UnitOfRatio exists since 2026.7 (checked 2026.8.0 const.py). sensor.py:89,139 still use PERCENTAGE; switch to UnitOfRatio.PERCENTAGE. No warning logged yet on 2026.12.",
+      "ref": "#168",
       "reviewed": "2026-12-03"
     },
     {
