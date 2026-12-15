@@ -12,7 +12,9 @@ import logging
 from aiocamedomotic.models import ThermoZoneSeason
 from homeassistant.components.select import SelectEntity
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from . import CameDomoticConfigEntry
 from .coordinator import CameDomoticDataUpdateCoordinator
@@ -81,4 +83,8 @@ class CameDomoticThermoSeasonSelect(CameDomoticEntity, SelectEntity):
             _LOGGER.warning("Unknown thermo season option: %s", option)
             return
         await self.coordinator.api.async_set_thermo_season(season)
-        await self.coordinator.async_request_refresh()
+        # The season was set; a failed refresh only delays the new state
+        try:
+            await self.coordinator.async_resync("after season change")
+        except (ConfigEntryAuthFailed, UpdateFailed) as err:
+            _LOGGER.warning("Refresh after season change failed: %s", err)

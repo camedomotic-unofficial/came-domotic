@@ -24,6 +24,7 @@ ICON = "mdi:home-automation"
 # about 30s, so every pause between two long-poll calls must stay well below
 # ~25s.
 RECONNECT_DELAY = 5  # seconds to back off after a long-poll error, before resync
+RESYNC_RETRY_DELAY = 30  # seconds between attempts of a failed full resync
 UPDATE_THROTTLE_DELAY = 1  # seconds to wait after a non-empty batch of updates
 
 # Session recycling: the library numbers commands (cseq) with a per-session

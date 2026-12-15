@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 from aiocamedomotic.auth import Auth
 from aiocamedomotic.models import (
     AnalogIn,
+    DeviceType,
     DigitalInput,
     EnergyMeter,
     Light,
@@ -38,7 +39,7 @@ from custom_components.came_domotic.const import (
 from custom_components.came_domotic.coordinator import (
     CameDomoticDataUpdateCoordinator,
 )
-from custom_components.came_domotic.models import PingResult
+from custom_components.came_domotic.models import CameDomoticServerData, PingResult
 from custom_components.came_domotic.ping_coordinator import (
     CameDomoticPingCoordinator,
 )
@@ -1686,8 +1687,12 @@ async def test_session_recycle_auth_error_triggers_reauth(hass, bypass_get_data)
     mock_reauth.assert_called_once_with(hass)
 
 
-async def test_session_recycle_comm_error_retries(hass, bypass_get_data):
-    """Test that comm error during session recycle retries after delay."""
+async def test_session_recycle_comm_error_keeps_session(hass, bypass_get_data):
+    """Test that a failed session recycle keeps polling on the old session.
+
+    The counter is reset, so the next attempt comes after another full cycle
+    instead of on every iteration, and no resync is requested.
+    """
     config_entry = MockConfigEntry(domain=DOMAIN, data=MOCK_CONFIG, entry_id="test")
     config_entry.add_to_hass(hass)
 
@@ -1697,19 +1702,7 @@ async def test_session_recycle_comm_error_retries(hass, bypass_get_data):
     coordinator = config_entry.runtime_data.coordinator
     coordinator._long_poll_count = SESSION_RECYCLE_THRESHOLD
 
-    connect_call_count = 0
-
-    async def _fake_connect():
-        nonlocal connect_call_count
-        connect_call_count += 1
-        if connect_call_count == 1:
-            raise CameDomoticApiClientCommunicationError("Connection lost")
-        # Second call succeeds
-
     mock_update_list = _mock_update_list()
-    mock_update_list.has_plant_update = False
-    mock_update_list.get_typed_by_device_type.return_value = []
-
     updates_call_count = 0
 
     async def _fake_get_updates():
@@ -1720,25 +1713,27 @@ async def test_session_recycle_comm_error_retries(hass, bypass_get_data):
         raise asyncio.CancelledError
 
     with (
-        patch.object(coordinator.api, "async_dispose", new_callable=AsyncMock),
-        patch.object(coordinator.api, "async_connect", side_effect=_fake_connect),
         patch.object(
-            coordinator,
-            "_async_update_data",
-            new_callable=AsyncMock,
-            return_value=coordinator.data,
-        ),
+            coordinator.api,
+            "async_connect",
+            side_effect=CameDomoticApiClientCommunicationError("Connection lost"),
+        ) as mock_connect,
+        patch.object(
+            coordinator, "_async_update_data", new_callable=AsyncMock
+        ) as mock_update_data,
         patch.object(
             coordinator.api, "async_get_updates", side_effect=_fake_get_updates
         ),
-        patch("custom_components.came_domotic.coordinator.asyncio.sleep") as mock_sleep,
+        patch("custom_components.came_domotic.coordinator.asyncio.sleep"),
         pytest.raises(asyncio.CancelledError),
     ):
         await coordinator._async_long_poll_loop()
 
-    # First recycle attempt failed, slept RECONNECT_DELAY, second succeeded
-    mock_sleep.assert_any_call(5)
-    assert connect_call_count == 2
+    mock_connect.assert_awaited_once()
+    mock_update_data.assert_not_awaited()
+    assert coordinator._resync_reason is None
+    # Reset by the failed recycle, then incremented by the successful poll
+    assert coordinator._long_poll_count == 1
 
 
 async def test_no_recycle_below_threshold(hass, bypass_get_data):
@@ -3746,3 +3741,241 @@ async def test_merge_updates_unknown_loadsctrl_relay_ignored(hass):
 
     assert coordinator.data.loadsctrl_relays[201].detached is False
     assert len(coordinator.data.loadsctrl_relays) == 2
+
+
+# --- Pending resync, unexpected errors, concurrent refreshes, close ---
+
+
+async def test_failed_resync_stays_pending_and_is_retried(
+    hass, bypass_get_data, caplog
+):
+    """Test that a resync that fails is retried after the delay, not dropped."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+
+    polls = 0
+
+    async def _fake_get_updates():
+        nonlocal polls
+        polls += 1
+        if polls == 1:
+            raise CameDomoticApiClientTimeoutError("no answer")
+        if polls == 2:
+            # The failed resync is pending, but not due yet
+            assert coordinator._resync_reason == "after long-poll error"
+            return UpdateList()
+        if polls == 3:
+            # Not retried before RESYNC_RETRY_DELAY: let the delay elapse
+            assert update_data.await_count == 1
+            coordinator._resync_retry_at = 0
+            return UpdateList()
+        raise asyncio.CancelledError
+
+    update_data = AsyncMock(side_effect=[UpdateFailed("busy"), coordinator.data])
+    with (
+        patch.object(
+            coordinator.api, "async_get_updates", side_effect=_fake_get_updates
+        ),
+        patch.object(coordinator, "_async_update_data", update_data),
+        patch("custom_components.came_domotic.coordinator.asyncio.sleep"),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await coordinator._async_long_poll_loop()
+
+    assert update_data.await_count == 2
+    assert coordinator._resync_reason is None
+    assert coordinator._resync_failures == 0
+    assert "Full refresh (after long-poll error) failed: busy" in caplog.text
+
+
+async def test_repeated_resync_failures_log_once(hass, bypass_get_data, caplog):
+    """Test that only the first of consecutive resync failures is a warning."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+
+    with patch.object(
+        coordinator, "_async_update_data", side_effect=UpdateFailed("busy")
+    ):
+        caplog.set_level(logging.DEBUG)
+        assert await coordinator._async_full_refresh("first")
+        assert await coordinator._async_full_refresh("second")
+
+    levels = {
+        r.getMessage().split(" failed")[0]: r.levelno
+        for r in caplog.records
+        if "Full refresh (" in r.getMessage()
+    }
+    assert levels == {
+        "Full refresh (first)": logging.WARNING,
+        "Full refresh (second)": logging.DEBUG,
+    }
+    assert coordinator._resync_reason == "second"
+
+
+async def test_resync_requested_during_refresh_stays_pending(hass, bypass_get_data):
+    """Test that a refresh only clears the resync requests made before it."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+    data = coordinator.data
+
+    async def _fetch():
+        coordinator._request_resync("requested meanwhile")
+        return data
+
+    with patch.object(coordinator, "_async_update_data", side_effect=_fetch):
+        assert await coordinator._async_full_refresh("first")
+
+    assert coordinator._resync_reason == "requested meanwhile"
+
+
+async def test_long_poll_loop_survives_unexpected_error(hass, bypass_get_data, caplog):
+    """Test that an unexpected exception is logged and followed by a resync."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+
+    polls = 0
+
+    async def _fake_get_updates():
+        nonlocal polls
+        polls += 1
+        if polls == 1:
+            raise RuntimeError("boom")
+        raise asyncio.CancelledError
+
+    with (
+        patch.object(
+            coordinator.api, "async_get_updates", side_effect=_fake_get_updates
+        ),
+        patch.object(
+            coordinator,
+            "_async_update_data",
+            new_callable=AsyncMock,
+            return_value=coordinator.data,
+        ) as update_data,
+        patch("custom_components.came_domotic.coordinator.asyncio.sleep") as mock_sleep,
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await coordinator._async_long_poll_loop()
+
+    assert "Unexpected error in long-poll loop" in caplog.text
+    mock_sleep.assert_awaited_once_with(RECONNECT_DELAY)
+    update_data.assert_awaited_once()
+    assert polls == 2
+
+
+async def test_session_recycle_requests_resync(hass, bypass_get_data):
+    """Test that a successful recycle leaves a resync for the loop."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+    coordinator._long_poll_count = SESSION_RECYCLE_THRESHOLD
+
+    with patch.object(coordinator.api, "async_reconnect", new_callable=AsyncMock):
+        assert await coordinator._async_recycle_session()
+
+    assert coordinator._long_poll_count == 0
+    assert coordinator._resync_reason == "after session recycle"
+
+
+def _thermo_only(update):
+    """Return an UpdateList mock holding one thermo zone update."""
+    update_list = _mock_update_list()
+    update_list.get_typed_by_device_type.side_effect = lambda device_type: (
+        [update] if device_type == DeviceType.THERMOSTAT else []
+    )
+    return update_list
+
+
+async def test_async_resync_replays_updates_received_meanwhile(hass, bypass_get_data):
+    """Test that a concurrent refresh does not overwrite newer updates."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+    coordinator.data.thermo_zones = {1: _real_thermo_zone(1, "Living Room")}
+
+    # Snapshot taken before the update below reaches the long-poll loop
+    snapshot = CameDomoticServerData(
+        thermo_zones={1: _real_thermo_zone(1, "Living Room", temperature=20.0)}
+    )
+    update = MagicMock()
+    update.act_id = 1
+    update.raw_data = {"act_id": 1, "temp_dec": 225}
+
+    async def _slow_fetch():
+        # The long-poll loop receives an update while the fetch is running
+        with (
+            patch.object(
+                coordinator.api,
+                "async_get_updates",
+                return_value=_thermo_only(update),
+            ),
+            patch("custom_components.came_domotic.coordinator.asyncio.sleep"),
+        ):
+            assert await coordinator._async_long_poll_iteration()
+        assert coordinator.data.thermo_zones[1].temperature == 22.5
+        return snapshot
+
+    with patch.object(coordinator, "_async_update_data", side_effect=_slow_fetch):
+        await coordinator.async_resync("test")
+
+    assert coordinator.data is snapshot
+    assert coordinator.data.thermo_zones[1].temperature == 22.5
+    assert coordinator._replay_buffers == []
+
+
+async def test_async_resync_discarded_when_superseded(hass, bypass_get_data):
+    """Test that a concurrent refresh is dropped if a newer one was published."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+    current = coordinator.data
+
+    async def _slow_fetch():
+        # An inline refresh (e.g. after a plant update) completes meanwhile
+        coordinator._refresh_generation += 1
+        return CameDomoticServerData()
+
+    with patch.object(coordinator, "_async_update_data", side_effect=_slow_fetch):
+        await coordinator.async_resync("test")
+
+    assert coordinator.data is current
+
+
+async def test_async_resync_failures(hass, bypass_get_data):
+    """Test that async_resync raises, starts reauth, and keeps the data."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+    current = coordinator.data
+
+    with (
+        patch.object(
+            coordinator, "_async_update_data", side_effect=UpdateFailed("busy")
+        ),
+        pytest.raises(UpdateFailed),
+    ):
+        await coordinator.async_resync("test")
+    # The long-poll loop keeps delivering updates: no resync is needed
+    assert coordinator._resync_reason is None
+    assert coordinator.data is current
+    assert coordinator.last_update_success
+
+    with (
+        patch.object(
+            coordinator,
+            "_async_update_data",
+            side_effect=ConfigEntryAuthFailed("bad creds"),
+        ),
+        patch.object(config_entry, "async_start_reauth") as mock_reauth,
+        pytest.raises(ConfigEntryAuthFailed),
+    ):
+        await coordinator.async_resync("test")
+    mock_reauth.assert_called_once_with(hass)
+    assert coordinator._replay_buffers == []
+
+
+async def test_start_long_poll_after_close_is_ignored(hass, bypass_get_data):
+    """Test that no long-poll task starts once the entry is unloading."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+
+    await coordinator.async_close()
+    _REAL_START_LONG_POLL(coordinator)
+
+    assert coordinator._long_poll_task is None

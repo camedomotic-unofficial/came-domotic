@@ -8,7 +8,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    HomeAssistantError,
+    ServiceValidationError,
+)
+from homeassistant.helpers.update_coordinator import UpdateFailed
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -1027,15 +1032,14 @@ async def test_force_refresh_auth_error(hass, bypass_get_data):
     config_entry = await _setup_entry(hass)
     coordinator = config_entry.runtime_data.coordinator
 
-    async def _fake_refresh():
-        coordinator.last_update_success = False
-        coordinator.last_exception = CameDomoticApiClientAuthenticationError(
-            "bad creds"
-        )
-
     with (
-        patch.object(coordinator, "async_refresh", side_effect=_fake_refresh),
-        pytest.raises(HomeAssistantError),
+        patch.object(
+            coordinator,
+            "_async_update_data",
+            side_effect=ConfigEntryAuthFailed("bad creds"),
+        ),
+        patch.object(config_entry, "async_start_reauth") as mock_reauth,
+        pytest.raises(HomeAssistantError, match="bad creds"),
     ):
         await hass.services.async_call(
             DOMAIN,
@@ -1043,6 +1047,8 @@ async def test_force_refresh_auth_error(hass, bypass_get_data):
             {"config_entry_id": "test"},
             blocking=True,
         )
+
+    mock_reauth.assert_called_once_with(hass)
 
 
 async def test_force_refresh_comm_error(hass, bypass_get_data):
@@ -1050,13 +1056,11 @@ async def test_force_refresh_comm_error(hass, bypass_get_data):
     config_entry = await _setup_entry(hass)
     coordinator = config_entry.runtime_data.coordinator
 
-    async def _fake_refresh():
-        coordinator.last_update_success = False
-        coordinator.last_exception = CameDomoticApiClientCommunicationError("timeout")
-
     with (
-        patch.object(coordinator, "async_refresh", side_effect=_fake_refresh),
-        pytest.raises(HomeAssistantError),
+        patch.object(
+            coordinator, "_async_update_data", side_effect=UpdateFailed("timeout")
+        ),
+        pytest.raises(HomeAssistantError, match="timeout"),
     ):
         await hass.services.async_call(
             DOMAIN,
@@ -1064,6 +1068,9 @@ async def test_force_refresh_comm_error(hass, bypass_get_data):
             {"config_entry_id": "test"},
             blocking=True,
         )
+
+    # The entities stay available: a failed resync keeps the data
+    assert coordinator.last_update_success
 
 
 # --- start_scenario_recording ---

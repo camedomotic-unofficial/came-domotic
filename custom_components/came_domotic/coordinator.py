@@ -26,6 +26,7 @@ from .api import (
 from .const import (
     DOMAIN,
     RECONNECT_DELAY,
+    RESYNC_RETRY_DELAY,
     SESSION_RECYCLE_THRESHOLD,
     UPDATE_THROTTLE_DELAY,
 )
@@ -93,6 +94,27 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
         # True when the entry was set up while the server was offline.
         # On first successful ping, the entry is reloaded to discover devices.
         self._started_offline: bool = False
+        # Reason of a pending full resync, or None. Set when updates may have
+        # been lost (long-poll error, failed refresh, new session); only a
+        # successful full refresh clears it. The long-poll loop retries it
+        # between polls, at most every RESYNC_RETRY_DELAY seconds.
+        self._resync_reason: str | None = None
+        self._resync_retry_at: float = 0.0
+        # Consecutive failed resync attempts: only the first one is a warning.
+        self._resync_failures: int = 0
+        # Incremented on each resync request, so that a refresh only clears
+        # the requests made before it started.
+        self._resync_seq: int = 0
+        # Incremented each time a full refresh is published. A refresh that
+        # runs alongside the long-poll loop is dropped if a newer one was
+        # published while it was fetching.
+        self._refresh_generation: int = 0
+        # One buffer per full refresh running alongside the long-poll loop:
+        # incremental updates received meanwhile are replayed on top of its
+        # snapshot, which may be older than them.
+        self._replay_buffers: list[list] = []
+        # Set when the entry unloads: no long-poll task may start afterwards.
+        self._closed: bool = False
         _LOGGER.debug("Coordinator initialized (push-based, no polling interval)")
 
     @property
@@ -136,7 +158,12 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
                     "refreshing data before resuming long-poll"
                 )
                 self._server_available = True
-                self.hass.async_create_task(self._async_refresh_and_resume())
+                # Tied to the entry, so it is cancelled when the entry unloads
+                self.config_entry.async_create_background_task(
+                    self.hass,
+                    self._async_refresh_and_resume(),
+                    name=f"{DOMAIN}_resume_{self.config_entry.entry_id}",
+                )
             elif not connected and self._server_available:
                 _LOGGER.warning(
                     "CAME server unreachable (ping failed); pausing long-poll"
@@ -228,7 +255,7 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
                     )
                     loadsctrl_relays.extend(relays_of_controller)
         # Callers log these failures (Home Assistant's refresh cycle,
-        # _async_full_refresh, the session recycle), so only DEBUG here.
+        # _async_full_refresh, async_resync callers), so only DEBUG here.
         except CameDomoticApiClientAuthenticationError as exception:
             _LOGGER.debug("Authentication failed during data update")
             raise ConfigEntryAuthFailed(exception) from exception
@@ -320,41 +347,122 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
             topology=topology,
         )
 
-    async def _async_full_refresh(self, reason: str, *, quiet: bool = False) -> bool:
+    def _request_resync(self, reason: str, *, delay: float = 0) -> None:
+        """Mark a full resync as needed, to run in the long-poll loop.
+
+        Args:
+            reason: Short description of why, for logging.
+            delay: Seconds to wait before the loop attempts it.
+        """
+        self._resync_reason = reason
+        self._resync_retry_at = self.hass.loop.time() + delay
+        self._resync_seq += 1
+
+    async def _async_fetch_and_publish(self, reason: str, *, concurrent: bool) -> None:
         """Fetch the full state from the server and push it to entities.
 
-        Used to resynchronize outside the coordinator's own refresh cycle
-        (after reconnect, a plant change or a long-poll anomaly). On an auth
-        failure the reauth flow is started. On other failures the stale data
-        is kept: the ping coordinator decides about availability.
+        Args:
+            reason: Short description of why the refresh runs.
+            concurrent: True when the long-poll loop may be polling meanwhile.
+                Incremental updates it receives during the fetch are then
+                replayed on top of the (possibly older) snapshot, and the
+                snapshot is dropped if a newer full refresh was published.
+                When False (the loop is paused or not running), a failure
+                leaves a resync pending, which the loop retries.
+
+        Raises:
+            ConfigEntryAuthFailed: Authentication failed (reauth is started).
+            UpdateFailed: The fetch failed; the current data is kept.
+        """
+        generation = self._refresh_generation
+        resync_seq = self._resync_seq
+        replay: list = []
+        if concurrent:
+            self._replay_buffers.append(replay)
+        try:
+            try:
+                new_data = await self._async_update_data()
+            finally:
+                if concurrent:
+                    self._replay_buffers.remove(replay)
+        except ConfigEntryAuthFailed:
+            self.config_entry.async_start_reauth(self.hass)
+            raise
+        except UpdateFailed:
+            if not concurrent:
+                self._request_resync(reason, delay=RESYNC_RETRY_DELAY)
+            raise
+
+        if concurrent and generation != self._refresh_generation:
+            _LOGGER.debug(
+                "Full data refresh (%s) superseded by a newer one; discarded",
+                reason,
+            )
+            return
+        self._refresh_generation += 1
+        # Updates lost before this fetch started are covered by it: clear
+        # the pending resync unless a new one was requested meanwhile.
+        if self._resync_seq == resync_seq:
+            self._resync_reason = None
+        self._resync_failures = 0
+        if replay:
+            _LOGGER.debug(
+                "Replaying %d update batch(es) received during the refresh",
+                len(replay),
+            )
+            self.data = new_data
+            for update_list in replay:
+                self._merge_updates(update_list)
+        self.async_set_updated_data(new_data)
+        _LOGGER.debug("Full data refresh (%s) succeeded", reason)
+
+    async def async_resync(self, reason: str) -> None:
+        """Fetch the full state while the long-poll loop keeps running.
+
+        Use this instead of async_refresh() or async_request_refresh(): those
+        would let the snapshot overwrite updates received during the fetch,
+        and a failure would mark every entity unavailable.
 
         Args:
             reason: Short description of why the refresh runs, for logging.
-            quiet: Log a failure (other than auth) at DEBUG instead of
-                WARNING, for retries of an already reported problem.
+
+        Raises:
+            ConfigEntryAuthFailed: Authentication failed (reauth is started).
+            UpdateFailed: The fetch failed; the current data is kept.
+        """
+        await self._async_fetch_and_publish(reason, concurrent=True)
+
+    async def _async_full_refresh(self, reason: str) -> bool:
+        """Resynchronize while no long-poll is in flight, logging failures.
+
+        Used after a reconnect, a plant change or a long-poll anomaly. On an
+        auth failure the reauth flow is started. On other failures the stale
+        data is kept and the resync stays pending: the long-poll loop retries
+        it. Availability is decided by the ping coordinator.
+
+        Args:
+            reason: Short description of why the refresh runs, for logging.
 
         Returns:
             False if authentication failed (callers should stop), else True.
         """
         try:
-            new_data = await self._async_update_data()
+            await self._async_fetch_and_publish(reason, concurrent=False)
         except ConfigEntryAuthFailed:
             _LOGGER.warning(
                 "Authentication failed during full refresh (%s), triggering reauth",
                 reason,
             )
-            self.config_entry.async_start_reauth(self.hass)
             return False
         except UpdateFailed as err:
+            self._resync_failures += 1
             _LOGGER.log(
-                logging.DEBUG if quiet else logging.WARNING,
-                "Full refresh (%s) failed: %s. Keeping stale data",
+                logging.DEBUG if self._resync_failures > 1 else logging.WARNING,
+                "Full refresh (%s) failed: %s. Keeping stale data, retrying in %ds",
                 reason,
                 err,
+                RESYNC_RETRY_DELAY,
             )
-            return True
-        self.async_set_updated_data(new_data)
-        _LOGGER.debug("Full data refresh (%s) succeeded", reason)
         return True
 
     def start_long_poll(self) -> None:
@@ -365,8 +473,11 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
 
         At most one task runs per coordinator (and therefore per API client).
         If a previous task is still being cancelled, the new one waits for it
-        to finish before polling.
+        to finish before polling. Does nothing once the entry is unloading.
         """
+        if self._closed:
+            _LOGGER.debug("Coordinator closed, not starting the long-poll task")
+            return
         if self._long_poll_task is not None and not self._long_poll_task.done():
             _LOGGER.warning("Long-poll task already running, not starting another")
             return
@@ -376,6 +487,11 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
             name=f"{DOMAIN}_long_poll_{self.config_entry.entry_id}",
         )
         _LOGGER.info("Long-poll background task started")
+
+    async def async_close(self) -> None:
+        """Stop the long-poll task for good (the entry is unloading)."""
+        self._closed = True
+        await self.stop_long_poll()
 
     async def stop_long_poll(self) -> None:
         """Stop the background long-polling task.
@@ -419,8 +535,8 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
                 raise
         await self._async_long_poll_loop()
 
-    async def _async_recycle_session(self) -> None:
-        """Replace the API session with a fresh login, then do a full data fetch.
+    async def _async_recycle_session(self) -> bool:
+        """Replace the API session with a fresh login.
 
         aiocamedomotic numbers commands (cseq) with a per-session counter
         that only resets on login. Since Home Assistant runs continuously for
@@ -429,17 +545,36 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
         for such long-running sessions, so the session is periodically
         replaced to keep it fresh.
 
+        Updates queued on the old session are lost, so a full resync is
+        requested. If the login fails, the old session is kept and the next
+        attempt comes after another SESSION_RECYCLE_THRESHOLD polls.
+
         Runs inside the long-poll loop, so no poll is in flight meanwhile.
+
+        Returns:
+            False if authentication failed (the loop should stop), else True.
         """
         _LOGGER.info(
             "Recycling API session after %d long-poll calls",
             self._long_poll_count,
         )
-        await self.api.async_reconnect()
-        new_data = await self._async_update_data()
-        self.async_set_updated_data(new_data)
         self._long_poll_count = 0
+        try:
+            await self.api.async_reconnect()
+        except CameDomoticApiClientAuthenticationError:
+            _LOGGER.warning(
+                "Authentication failed during session recycle, triggering reauth"
+            )
+            self.config_entry.async_start_reauth(self.hass)
+            return False
+        except CameDomoticApiClientError as err:
+            _LOGGER.warning(
+                "Session recycle failed: %s. Keeping the current session", err
+            )
+            return True
+        self._request_resync("after session recycle")
         _LOGGER.debug("Session recycled successfully")
+        return True
 
     async def _async_long_poll_loop(self) -> None:
         """Run the long-polling loop in a background task.
@@ -459,7 +594,12 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
           RECONNECT_DELAY, does a full refresh, and resumes polling.
           Persistent unreachability is handled by the ping coordinator,
           which stops this loop.
+        - Unexpected exceptions: logged, then handled like an error, so the
+          loop never dies silently while the server is reachable.
         - Cancellation: re-raised for clean shutdown.
+
+        A resync that fails stays pending and is retried between polls
+        (at most every RESYNC_RETRY_DELAY seconds) until it succeeds.
 
         The server discards unread updates after about 30 seconds, so all
         work between two polls is kept short. The full refresh after a plant
@@ -469,79 +609,87 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
         _LOGGER.debug("Long-poll loop started")
         self._long_poll_failures = 0
         while True:
-            # Check if session recycling is needed
-            if self._long_poll_count >= SESSION_RECYCLE_THRESHOLD:
-                try:
-                    await self._async_recycle_session()
-                except CameDomoticApiClientAuthenticationError, ConfigEntryAuthFailed:
-                    _LOGGER.warning(
-                        "Authentication failed during session recycle, "
-                        "triggering reauth"
-                    )
-                    self.config_entry.async_start_reauth(self.hass)
-                    return
-                except (CameDomoticApiClientError, UpdateFailed) as err:
-                    _LOGGER.warning(
-                        "Error during session recycle: %s. Retrying in %ds",
-                        err,
-                        RECONNECT_DELAY,
-                    )
-                    await asyncio.sleep(RECONNECT_DELAY)
-                    continue
-
-            _LOGGER.debug("Long-poll iteration #%d", self._long_poll_count + 1)
             try:
-                update_list = await self.api.async_get_updates()
-            except CameDomoticApiClientAuthenticationError:
-                _LOGGER.warning(
-                    "Authentication failed in long-poll loop, triggering reauth"
-                )
-                self.config_entry.async_start_reauth(self.hass)
-                return
-            except CameDomoticApiClientError as err:
-                self._long_poll_failures += 1
-                repeated = self._long_poll_failures > 1
-                _LOGGER.log(
-                    logging.DEBUG if repeated else logging.WARNING,
-                    "Long-poll failed: %s. Updates may have been lost; "
-                    "resynchronizing in %ds",
-                    err,
+                if not await self._async_long_poll_iteration():
+                    return
+            except Exception:
+                _LOGGER.exception(
+                    "Unexpected error in long-poll loop; resynchronizing in %ds",
                     RECONNECT_DELAY,
                 )
+                self._request_resync("after unexpected error")
                 await asyncio.sleep(RECONNECT_DELAY)
-                if not await self._async_full_refresh(
-                    "after long-poll error", quiet=repeated
-                ):
-                    return
-                continue
 
-            if self._long_poll_failures:
-                _LOGGER.info(
-                    "Long-poll recovered after %d failed attempt(s)",
-                    self._long_poll_failures,
-                )
-                self._long_poll_failures = 0
-            self._long_poll_count += 1
+    async def _async_long_poll_iteration(self) -> bool:
+        """Run one iteration of the long-poll loop.
 
-            if not update_list:
-                # Idle plant: nothing changed within the server window.
-                _LOGGER.debug("Long-poll window elapsed with no updates")
-                continue
+        Returns:
+            False if the loop should stop (authentication failed), else True.
+        """
+        if (
+            self._long_poll_count >= SESSION_RECYCLE_THRESHOLD
+            and not await self._async_recycle_session()
+        ):
+            return False
 
-            if update_list.has_plant_update:
-                # Plant configuration changed: requires a full refresh
-                _LOGGER.info(
-                    "Plant configuration changed, performing full data refresh"
-                )
-                if not await self._async_full_refresh("after plant update"):
-                    return
-            else:
-                # Incremental update: apply device snapshots to current state
-                self._merge_updates(update_list)
-                self._async_publish_incremental_update()
+        if (
+            self._resync_reason is not None
+            and self.hass.loop.time() >= self._resync_retry_at
+            and not await self._async_full_refresh(self._resync_reason)
+        ):
+            return False
 
-            # Throttle before next long-poll call
-            await asyncio.sleep(UPDATE_THROTTLE_DELAY)
+        _LOGGER.debug("Long-poll iteration #%d", self._long_poll_count + 1)
+        try:
+            update_list = await self.api.async_get_updates()
+        except CameDomoticApiClientAuthenticationError:
+            _LOGGER.warning(
+                "Authentication failed in long-poll loop, triggering reauth"
+            )
+            self.config_entry.async_start_reauth(self.hass)
+            return False
+        except CameDomoticApiClientError as err:
+            self._long_poll_failures += 1
+            _LOGGER.log(
+                logging.DEBUG if self._long_poll_failures > 1 else logging.WARNING,
+                "Long-poll failed: %s. Updates may have been lost; "
+                "resynchronizing in %ds",
+                err,
+                RECONNECT_DELAY,
+            )
+            await asyncio.sleep(RECONNECT_DELAY)
+            self._request_resync("after long-poll error")
+            return True
+
+        if self._long_poll_failures:
+            _LOGGER.info(
+                "Long-poll recovered after %d failed attempt(s)",
+                self._long_poll_failures,
+            )
+            self._long_poll_failures = 0
+        self._long_poll_count += 1
+
+        if not update_list:
+            # Idle plant: nothing changed within the server window.
+            _LOGGER.debug("Long-poll window elapsed with no updates")
+            return True
+
+        if update_list.has_plant_update:
+            # Plant configuration changed: requires a full refresh
+            _LOGGER.info("Plant configuration changed, performing full data refresh")
+            if not await self._async_full_refresh("after plant update"):
+                return False
+        else:
+            # Incremental update: apply device snapshots to current state,
+            # and keep them for refreshes running alongside (see async_resync)
+            for buffer in self._replay_buffers:
+                buffer.append(update_list)
+            self._merge_updates(update_list)
+            self._async_publish_incremental_update()
+
+        # Throttle before next long-poll call
+        await asyncio.sleep(UPDATE_THROTTLE_DELAY)
+        return True
 
     @callback
     def _async_publish_incremental_update(self) -> None:
