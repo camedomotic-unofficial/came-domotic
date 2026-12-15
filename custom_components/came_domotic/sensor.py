@@ -43,6 +43,7 @@ from .const import ATTRIBUTION, DOMAIN
 from .coordinator import CameDomoticDataUpdateCoordinator
 from .entity import CameDomoticDeviceEntity, CameDomoticEntity
 from .ping_coordinator import CameDomoticPingCoordinator
+from .validation import plausible_humidity, plausible_temperature
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ THERMO_ZONE_SENSORS: tuple[CameDomoticSensorDescription, ...] = (
         device_class=SensorDeviceClass.TEMPERATURE,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda zone: zone.temperature,
+        value_fn=lambda zone: plausible_temperature(zone.temperature),
     ),
 )
 
@@ -81,7 +82,7 @@ ANALOG_SENSOR_DESCRIPTIONS: dict[
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
-        value_fn=lambda sensor: sensor.value,
+        value_fn=lambda sensor: plausible_temperature(sensor.value),
     ),
     AnalogSensorType.HUMIDITY: CameDomoticAnalogSensorDescription(
         key="analog_humidity",
@@ -89,7 +90,7 @@ ANALOG_SENSOR_DESCRIPTIONS: dict[
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=0,
-        value_fn=lambda sensor: sensor.value,
+        value_fn=lambda sensor: plausible_humidity(sensor.value),
     ),
     AnalogSensorType.PRESSURE: CameDomoticAnalogSensorDescription(
         key="analog_pressure",
@@ -131,7 +132,7 @@ ANALOG_INPUT_DESCRIPTIONS: dict[str, CameDomoticAnalogInputDescription] = {
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
-        value_fn=lambda ai: ai.value,
+        value_fn=lambda ai: plausible_temperature(ai.value),
     ),
     "%": CameDomoticAnalogInputDescription(
         key="analog_input_humidity",
@@ -139,7 +140,7 @@ ANALOG_INPUT_DESCRIPTIONS: dict[str, CameDomoticAnalogInputDescription] = {
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=0,
-        value_fn=lambda ai: ai.value,
+        value_fn=lambda ai: plausible_humidity(ai.value),
     ),
     "hPa": CameDomoticAnalogInputDescription(
         key="analog_input_pressure",

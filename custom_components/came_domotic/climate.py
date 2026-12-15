@@ -38,6 +38,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import CameDomoticConfigEntry
 from .coordinator import CameDomoticDataUpdateCoordinator
 from .entity import CameDomoticDeviceEntity
+from .validation import plausible_temperature
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -191,7 +192,7 @@ class CameDomoticClimate(CameDomoticDeviceEntity, ClimateEntity):
         zone = self.coordinator.data.thermo_zones.get(self._act_id)
         if zone is None:
             return None
-        return zone.temperature
+        return plausible_temperature(zone.temperature)
 
     @property
     def target_temperature(self) -> float | None:
@@ -199,7 +200,7 @@ class CameDomoticClimate(CameDomoticDeviceEntity, ClimateEntity):
         zone = self.coordinator.data.thermo_zones.get(self._act_id)
         if zone is None:
             return None
-        return zone.set_point
+        return plausible_temperature(zone.set_point)
 
     @property
     def fan_mode(self) -> str | None:

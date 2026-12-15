@@ -455,6 +455,17 @@ async def test_target_temperature(hass):
     assert state.attributes["temperature"] == 23.0
 
 
+async def test_implausible_temperatures_are_none(hass):
+    """Test placeholder temperatures (raw 0xEEEE) are not reported."""
+    zones = [_mock_thermo_zone(1, "Zone A", 6116.6, set_point=6116.6)]
+    await _setup_entry(hass, mock_zones=zones)
+
+    state = hass.states.get("climate.living_room_zone_a")
+    assert state.state != "unavailable"
+    assert state.attributes["current_temperature"] is None
+    assert state.attributes["temperature"] is None
+
+
 async def test_temperature_none_when_zone_missing(hass):
     """Test temperature returns unknown when zone disappears from data."""
     zones = [_mock_thermo_zone(1, "Zone A", 20.0)]

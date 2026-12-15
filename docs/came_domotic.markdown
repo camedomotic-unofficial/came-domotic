@@ -185,6 +185,15 @@ The load shedding switch does **not** turn the appliance on or off. It only tell
 | Scenario status                | -                                  | -              | Reports Off, Triggered, or Active                                                                        |
 | Ping latency                   | Duration                           | ms             | Round-trip time to the CAME server (diagnostic, disabled by default)                                     |
 
+#### Implausible readings
+
+When the CAME server reports a value outside a physically plausible range, the sensor shows **unknown** instead of the reported value, so it never reaches history, long-term statistics or automations. This happens, for example, while a zone thermostat is unpowered or unreachable (such as during a mains power outage): the server keeps answering but reports a placeholder temperature of 6116.6 &deg;C. The checks are:
+
+- **Temperature** (zone temperature, analog sensors and analog inputs): -50 to 110 &deg;C. The climate entity's current and target temperature follow the same rule; the climate entity itself stays available.
+- **Humidity** (analog sensors and analog inputs): 0 to 100 %.
+
+The sensor shows the reading again as soon as the server reports a plausible value.
+
 #### Energy meters
 
 Each CAME energy meter appears as its own device with a power sensor showing the instantaneous power on the measured line. The CAME server pushes a new reading whenever the measured power changes, so the sensor updates in real time. The raw `meter_type` and `produced` fields reported by the server are available as state attributes.
@@ -578,6 +587,7 @@ automation:
 
 - **Cover position**: The CAME API does not report cover position as a percentage. Only the motor direction (opening, closing, stopped) is available.
 - **Camera support**: The TVCC camera feature is not advertised in the server's feature list and is fetched best-effort. Flash (SWF) cameras are not supported for streaming.
+- **Implausible readings**: Temperature and humidity values outside a plausible range are reported as unknown (see [Implausible readings](#implausible-readings)).
 - **Thermoregulation temperature in Auto/Jolly mode**: The CAME server silently ignores temperature changes when a zone is in Auto or Jolly mode. The integration switches to Manual mode when you set a temperature to ensure the change takes effect.
 
 ## Troubleshooting
