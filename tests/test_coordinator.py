@@ -639,6 +639,69 @@ async def test_restart_while_stopping_never_overlaps_polls(hass, bypass_get_data
     assert tracker.active == 0
 
 
+async def test_second_stop_waits_for_stop_in_progress(hass, bypass_get_data):
+    """Test that stop_long_poll() waits for a stop already in progress.
+
+    E.g. a failed ping schedules a stop, and the entry is unloaded before the
+    cancelled poll has finished: the unload must not dispose the API client
+    while that poll is still unwinding.
+    """
+    tracker = _PollTracker(cleanup_delay=0.05)
+    with (
+        patch.object(
+            CameDomoticDataUpdateCoordinator, "start_long_poll", _REAL_START_LONG_POLL
+        ),
+        patch(f"{_API_CLIENT}.async_get_updates", new=tracker),
+    ):
+        config_entry = await _setup_entry(hass)
+        coordinator = config_entry.runtime_data.coordinator
+        await _wait_for_poll(tracker)
+        first_task = coordinator._long_poll_task
+
+        first_stop = hass.async_create_task(coordinator.stop_long_poll())
+        await asyncio.sleep(0)
+        assert coordinator._long_poll_task is None
+        assert not first_task.done()
+
+        await coordinator.stop_long_poll()
+        assert first_task.done()
+        assert tracker.active == 0
+        await first_stop
+
+
+async def test_stop_while_waiting_for_previous_task(hass, bypass_get_data):
+    """Test that a task cancelled while waiting for the previous one outlives it.
+
+    Whoever waits for the newer task (here stop_long_poll) must not resume
+    before the older poll has finished too.
+    """
+    tracker = _PollTracker(cleanup_delay=0.05)
+    with (
+        patch.object(
+            CameDomoticDataUpdateCoordinator, "start_long_poll", _REAL_START_LONG_POLL
+        ),
+        patch(f"{_API_CLIENT}.async_get_updates", new=tracker),
+    ):
+        config_entry = await _setup_entry(hass)
+        coordinator = config_entry.runtime_data.coordinator
+        await _wait_for_poll(tracker)
+        first_task = coordinator._long_poll_task
+
+        first_stop = hass.async_create_task(coordinator.stop_long_poll())
+        await asyncio.sleep(0)
+        coordinator.start_long_poll()
+        second_task = coordinator._long_poll_task
+        await asyncio.sleep(0)
+
+        # Stop the new task while it still waits for the old one to end
+        await coordinator.stop_long_poll()
+        assert second_task.done()
+        assert first_task.done()
+        assert tracker.active == 0
+        assert tracker.started == 1
+        await first_stop
+
+
 async def test_start_long_poll_restarts_finished_task(hass, bypass_get_data):
     """Test that a loop that exited on its own (e.g. auth error) can restart."""
     with patch.object(
@@ -1003,6 +1066,55 @@ async def test_long_poll_loop_resync_failure_keeps_polling(hass, bypass_get_data
 
     assert call_count == 2
     assert coordinator.data is data_before
+
+
+async def test_long_poll_loop_repeated_failures_warn_once(
+    hass, bypass_get_data, caplog
+):
+    """Test that a series of failures logs one warning, then a recovery."""
+    config_entry = await _setup_entry(hass)
+    coordinator = config_entry.runtime_data.coordinator
+
+    call_count = 0
+
+    async def _fake_get_updates():
+        nonlocal call_count
+        call_count += 1
+        if call_count <= 3:
+            raise CameDomoticApiClientCommunicationError("connection refused")
+        if call_count == 4:
+            return []
+        raise asyncio.CancelledError
+
+    caplog.set_level(logging.DEBUG, logger="custom_components.came_domotic")
+    with (
+        patch.object(
+            coordinator.api, "async_get_updates", side_effect=_fake_get_updates
+        ),
+        patch.object(
+            coordinator.api,
+            "async_get_server_info",
+            side_effect=CameDomoticApiClientCommunicationError("down"),
+        ),
+        patch("custom_components.came_domotic.coordinator.asyncio.sleep"),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await coordinator._async_long_poll_loop()
+
+    def _count(level, text):
+        return sum(
+            1 for r in caplog.records if r.levelno == level and text in r.getMessage()
+        )
+
+    assert call_count == 5
+    assert _count(logging.WARNING, "Long-poll failed") == 1
+    assert _count(logging.DEBUG, "Long-poll failed") == 2
+    assert _count(logging.WARNING, "Full refresh (after long-poll error)") == 1
+    assert _count(logging.DEBUG, "Full refresh (after long-poll error)") == 2
+    # The refresh failure itself is reported once per attempt, not twice
+    assert _count(logging.WARNING, "Error updating data") == 0
+    assert _count(logging.INFO, "Long-poll recovered after 3 failed") == 1
+    assert coordinator._long_poll_failures == 0
 
 
 async def test_long_poll_loop_resync_auth_failure_triggers_reauth(

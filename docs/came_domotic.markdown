@@ -244,9 +244,9 @@ The integration uses a **push-based** update mechanism:
 
 This means state changes made through the CAME system (physical buttons, other clients) are reflected in Home Assistant within seconds, without waiting for a polling interval.
 
-The server reports the **current state** of each changed device, not every intermediate step: if a device changes several times in quick succession, only its latest state may be delivered. For example, a scenario can go from Off straight to Active without a Triggered state ever being reported; the scenario status sensor still records this as a trigger in its `last_triggered` attribute.
+The server reports the **current state** of each changed device, not every intermediate step: if a device changes several times in quick succession, only its latest state may be delivered. For example, a scenario can go from Off straight to Active without a Triggered state ever being reported; the scenario status sensor still records this as a trigger in its `last_triggered` attribute. This does not apply to a full data refresh (after a connection problem, a plant configuration change or the `came_domotic.force_refresh` action): the refresh cannot tell when the scenario was activated, so `last_triggered` is left unchanged.
 
-If a long-poll request fails (for example, the server does not answer in time), some updates may have been lost. The integration logs a warning, waits a few seconds, performs a full data refresh to resynchronize all entities, and then resumes listening for changes.
+If a long-poll request fails (for example, the server does not answer in time), some updates may have been lost. The integration logs a warning (repeated failures are logged only at debug level, until listening succeeds again), waits a few seconds, performs a full data refresh to resynchronize all entities, and then resumes listening for changes.
 
 If the server becomes unreachable, all entities are marked as unavailable. When connectivity is restored, a full data refresh is performed and the long-poll loop resumes automatically.
 

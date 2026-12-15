@@ -31,6 +31,8 @@ UPDATE_THROTTLE_DELAY = 1  # seconds to wait after a non-empty batch of updates
 # the server is likely not built for such long-running sessions, so we
 # periodically log in again to keep the session (and its counter) fresh.
 SESSION_RECYCLE_THRESHOLD = 900  # recycle API session after this many long-poll calls
+# Max seconds a session recycle waits for calls on the old session to finish
+RECONNECT_DRAIN_TIMEOUT = 10
 
 # Ping coordinator: interval between server connectivity/latency checks.
 # A shorter interval is used when the server is unreachable so we recover faster.

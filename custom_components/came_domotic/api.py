@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Coroutine
 import functools
 import logging
@@ -46,6 +47,8 @@ from aiocamedomotic.models import (
 )
 import aiohttp
 
+from .const import RECONNECT_DRAIN_TIMEOUT
+
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
 
@@ -84,8 +87,14 @@ def _translate_errors[T](
 
     @functools.wraps(func)
     async def wrapper(self: CameDomoticApiClient, *args: Any, **kwargs: Any) -> T:
-        if self._api is None:
+        api = self._api
+        if api is None:
             raise CameDomoticApiClientError("Not initialized")
+        # Track the call on the session it uses, so async_reconnect() can let
+        # it finish before logging that session out.
+        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        in_flight = self._in_flight.setdefault(api, set())
+        in_flight.add(done)
         try:
             return await func(self, *args, **kwargs)
         except CameDomoticAuthError as err:
@@ -104,6 +113,11 @@ def _translate_errors[T](
             raise CameDomoticApiClientError(
                 f"Error: {err}",
             ) from err
+        finally:
+            done.set_result(None)
+            in_flight.discard(done)
+            if not in_flight and self._in_flight.get(api) is in_flight:
+                del self._in_flight[api]
 
     return wrapper
 
@@ -124,6 +138,8 @@ class CameDomoticApiClient:
         self._password = password
         self._websession = websession
         self._api: CameDomoticAPI | None = None
+        # Calls still running, per session (see _translate_errors)
+        self._in_flight: dict[CameDomoticAPI, set[asyncio.Future[None]]] = {}
 
     @property
     def is_connected(self) -> bool:
@@ -713,15 +729,25 @@ class CameDomoticApiClient:
     async def async_reconnect(self) -> None:
         """Replace the API session with a fresh one (new login).
 
-        The new session is created before the old one is disposed, so other
-        callers (e.g. the ping coordinator) never see a disconnected client.
-        If connecting fails, the old session is kept.
+        The new session is created before the old one is disposed, so new
+        calls from other callers (e.g. the ping coordinator) never see a
+        disconnected client. Calls still running on the old session are given
+        up to RECONNECT_DRAIN_TIMEOUT seconds to finish before it is logged
+        out. If connecting fails, the old session is kept.
         """
         _LOGGER.debug("Reconnecting to CAME server at %s", self._host)
         old_api = self._api
         await self.async_connect()
-        if old_api is not None:
-            await old_api.async_dispose()
+        if old_api is None:
+            return
+        pending = self._in_flight.pop(old_api, set())
+        if pending:
+            _LOGGER.debug(
+                "Waiting for %d call(s) on the old session to finish", len(pending)
+            )
+            await asyncio.wait(pending, timeout=RECONNECT_DRAIN_TIMEOUT)
+        # Never raises: aiocamedomotic logs and swallows logout errors
+        await old_api.async_dispose()
 
     async def async_dispose(self) -> None:
         """Clean up the API connection."""

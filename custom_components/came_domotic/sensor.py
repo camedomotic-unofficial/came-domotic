@@ -613,14 +613,22 @@ class CameDomoticScenarioStatusSensor(CameDomoticEntity, SensorEntity):
         self._attr_has_entity_name = False
         self._attr_name = f"{scenario_name} status"
         self._last_triggered: datetime | None = None
-        self._previous_status: str | None = None
+        # Seed from the data the entity is created with, so the very first
+        # update is compared against the real starting state.
+        scenario = coordinator.data.scenarios.get(scenario_id)
+        self._previous_status: str | None = (
+            scenario.scenario_status.name if scenario is not None else None
+        )
 
     @callback
     def _handle_coordinator_update(self) -> None:
         """Track status transitions to update last_triggered.
 
         Server updates are state snapshots, so the short-lived TRIGGERED
-        state may be skipped (OFF -> ACTIVE): that also counts as a trigger.
+        state may be skipped (OFF -> ACTIVE): that also counts as a trigger,
+        but only in an incremental update. A full refresh (e.g. after the
+        server was unreachable) may reveal an OFF -> ACTIVE change that
+        happened long before, so it does not update last_triggered.
         """
         scenario = self.coordinator.data.scenarios.get(self._scenario_id)
         if scenario is not None:
@@ -629,7 +637,9 @@ class CameDomoticScenarioStatusSensor(CameDomoticEntity, SensorEntity):
                 current_status == "TRIGGERED" and self._previous_status != "TRIGGERED"
             )
             skipped_triggered = (
-                current_status == "ACTIVE" and self._previous_status == "OFF"
+                self.coordinator.last_update_incremental
+                and current_status == "ACTIVE"
+                and self._previous_status == "OFF"
             )
             if entered_triggered or skipped_triggered:
                 self._last_triggered = dt_util.utcnow()

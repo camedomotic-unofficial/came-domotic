@@ -78,6 +78,15 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
         # Tracks successful long-poll calls to trigger periodic session recycling.
         # See _async_recycle_session() for why this is needed.
         self._long_poll_count: int = 0
+        # Consecutive failed long-poll calls. Only the first one of a series
+        # is logged as a warning: until the ping coordinator notices that the
+        # server is down, the loop retries every RECONNECT_DELAY seconds.
+        self._long_poll_failures: int = 0
+        # True only while listeners are being notified of an incremental
+        # long-poll update (as opposed to a full refresh). Entities that
+        # infer events from state transitions use it to ignore transitions
+        # that a resync reveals after the fact.
+        self.last_update_incremental: bool = False
         # Tracks whether the server was reachable on the last long-poll attempt.
         # Set to False on communication errors so entities report unavailable.
         self._server_available: bool = True
@@ -218,11 +227,13 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
                         controller
                     )
                     loadsctrl_relays.extend(relays_of_controller)
+        # Callers log these failures (Home Assistant's refresh cycle,
+        # _async_full_refresh, the session recycle), so only DEBUG here.
         except CameDomoticApiClientAuthenticationError as exception:
-            _LOGGER.warning("Authentication failed during data update")
+            _LOGGER.debug("Authentication failed during data update")
             raise ConfigEntryAuthFailed(exception) from exception
         except CameDomoticApiClientError as exception:
-            _LOGGER.warning("Error updating data: %s", exception)
+            _LOGGER.debug("Error updating data: %s", exception)
             raise UpdateFailed(exception) from exception
 
         # Cameras are fetched best-effort: the TVCC feature is not advertised
@@ -309,7 +320,7 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
             topology=topology,
         )
 
-    async def _async_full_refresh(self, reason: str) -> bool:
+    async def _async_full_refresh(self, reason: str, *, quiet: bool = False) -> bool:
         """Fetch the full state from the server and push it to entities.
 
         Used to resynchronize outside the coordinator's own refresh cycle
@@ -319,6 +330,8 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
 
         Args:
             reason: Short description of why the refresh runs, for logging.
+            quiet: Log a failure (other than auth) at DEBUG instead of
+                WARNING, for retries of an already reported problem.
 
         Returns:
             False if authentication failed (callers should stop), else True.
@@ -333,8 +346,11 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
             self.config_entry.async_start_reauth(self.hass)
             return False
         except UpdateFailed as err:
-            _LOGGER.warning(
-                "Full refresh (%s) failed: %s. Keeping stale data", reason, err
+            _LOGGER.log(
+                logging.DEBUG if quiet else logging.WARNING,
+                "Full refresh (%s) failed: %s. Keeping stale data",
+                reason,
+                err,
             )
             return True
         self.async_set_updated_data(new_data)
@@ -370,6 +386,12 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
         """
         task = self._long_poll_task
         if task is None:
+            # A stop may already be in progress (e.g. triggered by a failed
+            # ping): wait for it too, so callers such as the entry unload
+            # never dispose the API client while the task is still unwinding.
+            stopping = self._stopping_long_poll_task
+            if stopping is not None and not stopping.done():
+                await asyncio.wait([stopping])
             return
         self._long_poll_task = None
         self._stopping_long_poll_task = task
@@ -387,7 +409,14 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
         """Wait for a previous long-poll task to end, then run the loop."""
         if previous_task is not None and not previous_task.done():
             _LOGGER.debug("Waiting for the previous long-poll task to finish")
-            await asyncio.wait([previous_task])
+            try:
+                await asyncio.wait([previous_task])
+            except asyncio.CancelledError:
+                # Do not end before the previous task: whoever waits for this
+                # task (stop_long_poll, a newer task) relies on that. The
+                # previous task is already cancelled, so this is short.
+                await asyncio.wait([previous_task])
+                raise
         await self._async_long_poll_loop()
 
     async def _async_recycle_session(self) -> None:
@@ -438,6 +467,7 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
         would let its snapshot overwrite updates received meanwhile.
         """
         _LOGGER.debug("Long-poll loop started")
+        self._long_poll_failures = 0
         while True:
             # Check if session recycling is needed
             if self._long_poll_count >= SESSION_RECYCLE_THRESHOLD:
@@ -469,17 +499,28 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
                 self.config_entry.async_start_reauth(self.hass)
                 return
             except CameDomoticApiClientError as err:
-                _LOGGER.warning(
+                self._long_poll_failures += 1
+                repeated = self._long_poll_failures > 1
+                _LOGGER.log(
+                    logging.DEBUG if repeated else logging.WARNING,
                     "Long-poll failed: %s. Updates may have been lost; "
                     "resynchronizing in %ds",
                     err,
                     RECONNECT_DELAY,
                 )
                 await asyncio.sleep(RECONNECT_DELAY)
-                if not await self._async_full_refresh("after long-poll error"):
+                if not await self._async_full_refresh(
+                    "after long-poll error", quiet=repeated
+                ):
                     return
                 continue
 
+            if self._long_poll_failures:
+                _LOGGER.info(
+                    "Long-poll recovered after %d failed attempt(s)",
+                    self._long_poll_failures,
+                )
+                self._long_poll_failures = 0
             self._long_poll_count += 1
 
             if not update_list:
@@ -497,10 +538,19 @@ class CameDomoticDataUpdateCoordinator(DataUpdateCoordinator[CameDomoticServerDa
             else:
                 # Incremental update: apply device snapshots to current state
                 self._merge_updates(update_list)
-                self.async_set_updated_data(self.data)
+                self._async_publish_incremental_update()
 
             # Throttle before next long-poll call
             await asyncio.sleep(UPDATE_THROTTLE_DELAY)
+
+    @callback
+    def _async_publish_incremental_update(self) -> None:
+        """Notify listeners of an incremental update merged into self.data."""
+        self.last_update_incremental = True
+        try:
+            self.async_set_updated_data(self.data)
+        finally:
+            self.last_update_incremental = False
 
     def _merge_updates(self, update_list) -> None:
         """Merge incremental device updates into the current coordinator data.

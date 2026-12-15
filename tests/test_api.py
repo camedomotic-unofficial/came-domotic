@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiocamedomotic.errors import (
@@ -761,6 +762,79 @@ async def test_async_reconnect_replaces_session(hass):
     assert client._api is new_api
     old_api.async_dispose.assert_awaited_once()
     new_api.async_dispose.assert_not_awaited()
+
+
+async def test_async_reconnect_waits_for_calls_on_old_session(hass):
+    """Test that a call running on the old session finishes before logout.
+
+    E.g. a ping in flight when the long-poll loop recycles the session must
+    not fail because the session was logged out under it.
+    """
+    client = _make_client(hass)
+    old_api = AsyncMock()
+    new_api = AsyncMock()
+    release = asyncio.Event()
+
+    async def _slow_ping():
+        await release.wait()
+        # The old session is still logged in while the call runs
+        old_api.async_dispose.assert_not_awaited()
+        return 12.0
+
+    old_api.async_ping.side_effect = _slow_ping
+
+    with patch(_PATCH_ASYNC_CREATE, return_value=old_api):
+        await client.async_connect()
+
+    ping = hass.async_create_task(client.async_ping())
+    await asyncio.sleep(0)
+    with patch(_PATCH_ASYNC_CREATE, return_value=new_api):
+        reconnect = hass.async_create_task(client.async_reconnect())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+    # New calls already use the new session
+    assert client._api is new_api
+    assert not reconnect.done()
+    old_api.async_dispose.assert_not_awaited()
+
+    release.set()
+    assert await ping == 12.0
+    await reconnect
+    old_api.async_dispose.assert_awaited_once()
+    assert client._in_flight == {}
+
+
+async def test_async_reconnect_drain_timeout(hass):
+    """Test that a call stuck on the old session does not block the recycle."""
+    client = _make_client(hass)
+    old_api = AsyncMock()
+    new_api = AsyncMock()
+
+    async def _stuck_ping():
+        await asyncio.Event().wait()
+
+    old_api.async_ping.side_effect = _stuck_ping
+
+    with patch(_PATCH_ASYNC_CREATE, return_value=old_api):
+        await client.async_connect()
+
+    ping = hass.async_create_task(client.async_ping())
+    await asyncio.sleep(0)
+    with (
+        patch(_PATCH_ASYNC_CREATE, return_value=new_api),
+        patch("custom_components.came_domotic.api.RECONNECT_DRAIN_TIMEOUT", 0.01),
+    ):
+        await client.async_reconnect()
+
+    assert client._api is new_api
+    old_api.async_dispose.assert_awaited_once()
+
+    ping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await ping
+    # The stuck call's bookkeeping does not leak into the new session's
+    assert client._in_flight == {}
 
 
 async def test_async_reconnect_failure_keeps_old_session(hass):

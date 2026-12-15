@@ -728,19 +728,26 @@ async def test_scenario_status_sensor_last_triggered_on_transition(hass):
 
 
 @pytest.mark.parametrize(
-    ("initial", "new", "expect_triggered"),
+    ("initial", "new", "incremental", "expect_triggered"),
     [
         # Server updates are snapshots: TRIGGERED may be skipped entirely
-        ("OFF", "ACTIVE", True),
-        ("TRIGGERED", "ACTIVE", False),
-        ("ACTIVE", "ACTIVE", False),
-        ("ACTIVE", "OFF", False),
+        ("OFF", "ACTIVE", True, True),
+        # ...but a full refresh cannot tell when the scenario was activated
+        ("OFF", "ACTIVE", False, False),
+        ("TRIGGERED", "ACTIVE", True, False),
+        ("ACTIVE", "ACTIVE", True, False),
+        ("ACTIVE", "OFF", True, False),
+        ("OFF", "TRIGGERED", False, True),
     ],
 )
 async def test_scenario_status_sensor_last_triggered_snapshot(
-    hass, initial, new, expect_triggered
+    hass, initial, new, incremental, expect_triggered
 ):
-    """Test last_triggered when the TRIGGERED snapshot may have been skipped."""
+    """Test last_triggered on the first update after setup.
+
+    The previous status is seeded from the initial fetch, so the very first
+    coordinator update is compared against the real starting state.
+    """
     scenarios = [_mock_scenario(10, "Good Morning", scenario_status=initial)]
     config_entry = await _setup_entry(
         hass,
@@ -751,27 +758,24 @@ async def test_scenario_status_sensor_last_triggered_snapshot(
     )
     coordinator = config_entry.runtime_data.coordinator
 
-    async def _push(status):
-        scenario = _mock_scenario(10, "Good Morning", scenario_status=status)
-        coordinator.async_set_updated_data(
-            CameDomoticServerData(
-                server_info=_mock_server_info(), scenarios={scenario.id: scenario}
-            )
-        )
-        await hass.async_block_till_done()
+    scenario = _mock_scenario(10, "Good Morning", scenario_status=new)
+    new_data = CameDomoticServerData(
+        server_info=_mock_server_info(), scenarios={scenario.id: scenario}
+    )
+    if incremental:
+        coordinator.data = new_data
+        coordinator._async_publish_incremental_update()
+    else:
+        coordinator.async_set_updated_data(new_data)
+    await hass.async_block_till_done()
 
-    # Establish the previous status through a coordinator update
-    await _push(initial)
-    state = hass.states.get("sensor.came_server_good_morning_status")
-    first_triggered = state.attributes["last_triggered"]
-
-    await _push(new)
+    assert coordinator.last_update_incremental is False
     state = hass.states.get("sensor.came_server_good_morning_status")
     assert state.state == new
     if expect_triggered:
         assert state.attributes["last_triggered"] is not None
     else:
-        assert state.attributes["last_triggered"] == first_triggered
+        assert state.attributes["last_triggered"] is None
 
 
 async def test_no_scenario_status_sensors(hass):
