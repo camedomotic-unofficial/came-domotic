@@ -220,7 +220,7 @@ async def async_unload_entry(
     _LOGGER.debug("Unloading CAME Domotic integration")
 
     # Stop long-poll task before unloading platforms
-    await entry.runtime_data.coordinator.stop_long_poll()
+    await entry.runtime_data.coordinator.async_close()
 
     # Shut down the ping coordinator's interval timer. HA only runs the
     # async_on_unload callbacks (which include the coordinator's own shutdown)

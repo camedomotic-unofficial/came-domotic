@@ -14,10 +14,12 @@ from homeassistant.core import (
     SupportsResponse,
 )
 from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
     HomeAssistantError,
     ServiceValidationError,
 )
 import homeassistant.helpers.config_validation as cv
+from homeassistant.helpers.update_coordinator import UpdateFailed
 import voluptuous as vol
 
 from .api import (
@@ -455,14 +457,20 @@ async def async_handle_force_refresh(call: ServiceCall) -> None:
 
     _LOGGER.debug("Service call: forcing full data refresh")
 
-    await coordinator.async_refresh()
-
-    if not coordinator.last_update_success:
+    try:
+        await coordinator.async_resync("requested by force_refresh")
+    except ConfigEntryAuthFailed as err:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="service_auth_error",
+            translation_placeholders={"error": str(err)},
+        ) from err
+    except UpdateFailed as err:
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="service_comm_error",
-            translation_placeholders={"error": str(coordinator.last_exception)},
-        )
+            translation_placeholders={"error": str(err)},
+        ) from err
 
     _LOGGER.debug("Full data refresh completed successfully")
 

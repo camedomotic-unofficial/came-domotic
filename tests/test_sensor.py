@@ -16,6 +16,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.helpers import entity_registry as er
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.came_domotic.const import DOMAIN
@@ -724,6 +725,57 @@ async def test_scenario_status_sensor_last_triggered_on_transition(hass):
     state = hass.states.get("sensor.came_server_good_morning_status")
     assert state.state == "TRIGGERED"
     assert state.attributes["last_triggered"] is not None
+
+
+@pytest.mark.parametrize(
+    ("initial", "new", "incremental", "expect_triggered"),
+    [
+        # Server updates are snapshots: TRIGGERED may be skipped entirely
+        ("OFF", "ACTIVE", True, True),
+        # ...but a full refresh cannot tell when the scenario was activated
+        ("OFF", "ACTIVE", False, False),
+        ("TRIGGERED", "ACTIVE", True, False),
+        ("ACTIVE", "ACTIVE", True, False),
+        ("ACTIVE", "OFF", True, False),
+        ("OFF", "TRIGGERED", False, True),
+    ],
+)
+async def test_scenario_status_sensor_last_triggered_snapshot(
+    hass, initial, new, incremental, expect_triggered
+):
+    """Test last_triggered on the first update after setup.
+
+    The previous status is seeded from the initial fetch, so the very first
+    coordinator update is compared against the real starting state.
+    """
+    scenarios = [_mock_scenario(10, "Good Morning", scenario_status=initial)]
+    config_entry = await _setup_entry(
+        hass,
+        mock_zones=[],
+        mock_analog_sensors=[],
+        mock_analog_inputs=[],
+        mock_scenarios=scenarios,
+    )
+    coordinator = config_entry.runtime_data.coordinator
+
+    scenario = _mock_scenario(10, "Good Morning", scenario_status=new)
+    new_data = CameDomoticServerData(
+        server_info=_mock_server_info(), scenarios={scenario.id: scenario}
+    )
+    if incremental:
+        coordinator.data = new_data
+        coordinator._async_publish_incremental_update()
+    else:
+        coordinator.async_set_updated_data(new_data)
+    await hass.async_block_till_done()
+
+    assert coordinator.last_update_incremental is False
+    state = hass.states.get("sensor.came_server_good_morning_status")
+    assert state.state == new
+    if expect_triggered:
+        assert state.attributes["last_triggered"] is not None
+    else:
+        assert state.attributes["last_triggered"] is None
 
 
 async def test_no_scenario_status_sensors(hass):

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiocamedomotic.models import ThermoZoneSeason
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.came_domotic.const import DOMAIN
@@ -155,7 +156,7 @@ async def test_thermo_season_select_option_winter(hass):
 
     coordinator = config_entry.runtime_data.coordinator
     coordinator.api.async_set_thermo_season = AsyncMock()
-    coordinator.async_request_refresh = AsyncMock()
+    coordinator.async_resync = AsyncMock()
 
     await hass.services.async_call(
         "select",
@@ -170,6 +171,26 @@ async def test_thermo_season_select_option_winter(hass):
     coordinator.api.async_set_thermo_season.assert_awaited_once_with(
         ThermoZoneSeason.WINTER
     )
+    coordinator.async_resync.assert_awaited_once_with("after season change")
+
+
+async def test_thermo_season_select_refresh_failure_is_logged(hass, caplog):
+    """Test that a failed refresh after setting the season is only logged."""
+    config_entry = await _setup_entry(hass)
+
+    coordinator = config_entry.runtime_data.coordinator
+    coordinator.api.async_set_thermo_season = AsyncMock()
+    coordinator.async_resync = AsyncMock(side_effect=UpdateFailed("timeout"))
+
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": _ENTITY_ID, "option": "summer"},
+        blocking=True,
+    )
+
+    coordinator.api.async_set_thermo_season.assert_awaited_once()
+    assert "Refresh after season change failed: timeout" in caplog.text
 
 
 async def test_thermo_season_select_option_summer(hass):
@@ -178,7 +199,7 @@ async def test_thermo_season_select_option_summer(hass):
 
     coordinator = config_entry.runtime_data.coordinator
     coordinator.api.async_set_thermo_season = AsyncMock()
-    coordinator.async_request_refresh = AsyncMock()
+    coordinator.async_resync = AsyncMock()
 
     await hass.services.async_call(
         "select",
@@ -201,7 +222,7 @@ async def test_thermo_season_select_option_plant_off(hass):
 
     coordinator = config_entry.runtime_data.coordinator
     coordinator.api.async_set_thermo_season = AsyncMock()
-    coordinator.async_request_refresh = AsyncMock()
+    coordinator.async_resync = AsyncMock()
 
     await hass.services.async_call(
         "select",

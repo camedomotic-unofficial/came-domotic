@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiocamedomotic.errors import (
@@ -11,6 +12,7 @@ from aiocamedomotic.errors import (
     CameDomoticServerNotFoundError,
     CameDomoticServerTimeoutError,
 )
+from aiocamedomotic.models import UpdateList
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import pytest
 
@@ -359,7 +361,7 @@ async def test_async_activate_scenario_not_initialized(hass):
 
 
 async def test_async_get_updates_success(hass):
-    """Test successful long-poll returns UpdateList."""
+    """Test successful long-poll returns UpdateList, using library defaults."""
     client = _make_client(hass)
     mock_api = AsyncMock()
     mock_update_list = MagicMock()
@@ -368,9 +370,25 @@ async def test_async_get_updates_success(hass):
     with patch(_PATCH_ASYNC_CREATE, return_value=mock_api):
         await client.async_connect()
 
-    result = await client.async_get_updates(timeout=60)
+    result = await client.async_get_updates()
     assert result is mock_update_list
-    mock_api.async_get_updates.assert_awaited_once_with(timeout=60)
+    # No timeout/server_timeout overrides: the library defaults (25s server
+    # window, 40s HTTP timeout) satisfy timeout >= server_timeout + 5
+    mock_api.async_get_updates.assert_awaited_once_with()
+
+
+async def test_async_get_updates_empty(hass):
+    """Test that an empty UpdateList (idle plant) is returned as-is."""
+    client = _make_client(hass)
+    mock_api = AsyncMock()
+    mock_api.async_get_updates.return_value = UpdateList()
+
+    with patch(_PATCH_ASYNC_CREATE, return_value=mock_api):
+        await client.async_connect()
+
+    result = await client.async_get_updates()
+    assert isinstance(result, UpdateList)
+    assert len(result) == 0
 
 
 async def test_async_get_updates_auth_error(hass):
@@ -400,7 +418,7 @@ async def test_async_get_updates_server_error(hass):
 
 
 async def test_async_get_updates_timeout_error(hass):
-    """Test CameDomoticServerTimeoutError raises TimeoutError subclass."""
+    """Test CameDomoticServerTimeoutError (server did not answer) is translated."""
     client = _make_client(hass)
     mock_api = AsyncMock()
     mock_api.async_get_updates.side_effect = CameDomoticServerTimeoutError("timeout")
@@ -718,6 +736,134 @@ async def test_async_set_loadsctrl_relay_enabled_not_initialized(hass):
         await client.async_set_loadsctrl_relay_enabled(
             _mock_loadsctrl_relay_obj(), enabled=True
         )
+
+
+# --- async_reconnect ---
+
+
+async def test_async_reconnect_replaces_session(hass):
+    """Test reconnect creates the new session before disposing the old one."""
+    client = _make_client(hass)
+    old_api = AsyncMock()
+    new_api = AsyncMock()
+
+    with patch(_PATCH_ASYNC_CREATE, return_value=old_api):
+        await client.async_connect()
+
+    async def _create(*args, **kwargs):
+        # The old session is still in place while the new one is created
+        assert client._api is old_api
+        old_api.async_dispose.assert_not_awaited()
+        return new_api
+
+    with patch(_PATCH_ASYNC_CREATE, side_effect=_create):
+        await client.async_reconnect()
+
+    assert client._api is new_api
+    old_api.async_dispose.assert_awaited_once()
+    new_api.async_dispose.assert_not_awaited()
+
+
+async def test_async_reconnect_waits_for_calls_on_old_session(hass):
+    """Test that a call running on the old session finishes before logout.
+
+    E.g. a ping in flight when the long-poll loop recycles the session must
+    not fail because the session was logged out under it.
+    """
+    client = _make_client(hass)
+    old_api = AsyncMock()
+    new_api = AsyncMock()
+    release = asyncio.Event()
+
+    async def _slow_ping():
+        await release.wait()
+        # The old session is still logged in while the call runs
+        old_api.async_dispose.assert_not_awaited()
+        return 12.0
+
+    old_api.async_ping.side_effect = _slow_ping
+
+    with patch(_PATCH_ASYNC_CREATE, return_value=old_api):
+        await client.async_connect()
+
+    ping = hass.async_create_task(client.async_ping())
+    await asyncio.sleep(0)
+    with patch(_PATCH_ASYNC_CREATE, return_value=new_api):
+        reconnect = hass.async_create_task(client.async_reconnect())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+    # New calls already use the new session
+    assert client._api is new_api
+    assert not reconnect.done()
+    old_api.async_dispose.assert_not_awaited()
+
+    release.set()
+    assert await ping == 12.0
+    await reconnect
+    old_api.async_dispose.assert_awaited_once()
+    assert client._in_flight == {}
+
+
+async def test_async_reconnect_drain_timeout(hass):
+    """Test that a call stuck on the old session does not block the recycle."""
+    client = _make_client(hass)
+    old_api = AsyncMock()
+    new_api = AsyncMock()
+
+    async def _stuck_ping():
+        await asyncio.Event().wait()
+
+    old_api.async_ping.side_effect = _stuck_ping
+
+    with patch(_PATCH_ASYNC_CREATE, return_value=old_api):
+        await client.async_connect()
+
+    ping = hass.async_create_task(client.async_ping())
+    await asyncio.sleep(0)
+    with (
+        patch(_PATCH_ASYNC_CREATE, return_value=new_api),
+        patch("custom_components.came_domotic.api.RECONNECT_DRAIN_TIMEOUT", 0.01),
+    ):
+        await client.async_reconnect()
+
+    assert client._api is new_api
+    old_api.async_dispose.assert_awaited_once()
+
+    ping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await ping
+    # The stuck call's bookkeeping does not leak into the new session's
+    assert client._in_flight == {}
+
+
+async def test_async_reconnect_failure_keeps_old_session(hass):
+    """Test that a failed reconnect keeps the old session untouched."""
+    client = _make_client(hass)
+    old_api = AsyncMock()
+
+    with patch(_PATCH_ASYNC_CREATE, return_value=old_api):
+        await client.async_connect()
+
+    with (
+        patch(_PATCH_ASYNC_CREATE, side_effect=CameDomoticServerNotFoundError("x")),
+        pytest.raises(CameDomoticApiClientCommunicationError),
+    ):
+        await client.async_reconnect()
+
+    assert client._api is old_api
+    old_api.async_dispose.assert_not_awaited()
+
+
+async def test_async_reconnect_when_not_connected(hass):
+    """Test reconnect without an existing session just connects."""
+    client = _make_client(hass)
+    new_api = AsyncMock()
+
+    with patch(_PATCH_ASYNC_CREATE, return_value=new_api):
+        await client.async_reconnect()
+
+    assert client._api is new_api
 
 
 # --- async_dispose ---
