@@ -1,5 +1,5 @@
 homeassistant
-aiocamedomotic==1.16.0
+aiocamedomotic==1.17.0
 PyTurboJPEG
 ruff
 mypy==2.4.1

@@ -978,3 +978,107 @@ async def test_loadsctrl_power_sensor_controller_not_found(hass, bypass_get_data
     state = hass.states.get("sensor.load_control_load_controller")
     assert state.state == STATE_UNKNOWN
     assert "max_power" not in state.attributes
+
+
+# --- Unavailable readings ---
+
+
+async def test_thermo_zone_sensor_unavailable_temperature(hass):
+    """Test an unavailable zone temperature (raw 0xEEEE) is reported as unknown."""
+    zones = [_mock_thermo_zone(1, "Zone A", None)]
+    await _setup_entry(hass, mock_zones=zones, mock_analog_sensors=[])
+
+    state = hass.states.get("sensor.living_room_zone_a")
+    assert state is not None
+    assert state.state == STATE_UNKNOWN
+
+
+async def test_analog_sensors_unavailable_values(hass):
+    """Test unavailable analog sensor readings are reported as unknown."""
+    sensors = [
+        _mock_analog_sensor(500, "Outdoor Temperature", None),
+        _mock_analog_sensor(
+            501,
+            "Indoor Humidity",
+            None,
+            unit="%",
+            sensor_type=AnalogSensorType.HUMIDITY,
+        ),
+    ]
+    await _setup_entry(
+        hass, mock_zones=[], mock_analog_sensors=sensors, mock_analog_inputs=[]
+    )
+
+    assert hass.states.get("sensor.outdoor_temperature").state == STATE_UNKNOWN
+    assert hass.states.get("sensor.indoor_humidity").state == STATE_UNKNOWN
+
+
+async def test_analog_inputs_unavailable_values(hass):
+    """Test unavailable analog input readings are reported as unknown."""
+    inputs = [
+        _mock_analog_input(800, "Garden Thermometer", None),
+        _mock_analog_input(801, "Basement Hygrometer", None, unit="%"),
+    ]
+    await _setup_entry(
+        hass, mock_zones=[], mock_analog_sensors=[], mock_analog_inputs=inputs
+    )
+
+    assert hass.states.get("sensor.garden_thermometer").state == STATE_UNKNOWN
+    assert hass.states.get("sensor.basement_hygrometer").state == STATE_UNKNOWN
+
+
+# --- Implausible readings ---
+
+
+async def test_thermo_zone_sensor_implausible_temperature(hass):
+    """Test an out-of-range zone temperature is reported as unknown."""
+    zones = [_mock_thermo_zone(1, "Zone A", 150.0)]
+    await _setup_entry(hass, mock_zones=zones, mock_analog_sensors=[])
+
+    state = hass.states.get("sensor.living_room_zone_a")
+    assert state is not None
+    assert state.state == STATE_UNKNOWN
+
+
+async def test_analog_sensors_implausible_values(hass):
+    """Test implausible analog sensor readings are reported as unknown."""
+    sensors = [
+        _mock_analog_sensor(500, "Outdoor Temperature", 100.5),
+        _mock_analog_sensor(
+            501,
+            "Indoor Humidity",
+            120.0,
+            unit="%",
+            sensor_type=AnalogSensorType.HUMIDITY,
+        ),
+    ]
+    await _setup_entry(
+        hass, mock_zones=[], mock_analog_sensors=sensors, mock_analog_inputs=[]
+    )
+
+    assert hass.states.get("sensor.outdoor_temperature").state == STATE_UNKNOWN
+    assert hass.states.get("sensor.indoor_humidity").state == STATE_UNKNOWN
+
+
+async def test_analog_inputs_implausible_values(hass):
+    """Test implausible analog input readings are reported as unknown."""
+    inputs = [
+        _mock_analog_input(800, "Garden Thermometer", -60.0),
+        _mock_analog_input(801, "Basement Hygrometer", -5.0, unit="%"),
+    ]
+    await _setup_entry(
+        hass, mock_zones=[], mock_analog_sensors=[], mock_analog_inputs=inputs
+    )
+
+    assert hass.states.get("sensor.garden_thermometer").state == STATE_UNKNOWN
+    assert hass.states.get("sensor.basement_hygrometer").state == STATE_UNKNOWN
+
+
+async def test_analog_input_negative_temperature(hass):
+    """Test a plausible negative temperature is reported as is."""
+    inputs = [_mock_analog_input(800, "Garden Thermometer", -12.5)]
+    await _setup_entry(
+        hass, mock_zones=[], mock_analog_sensors=[], mock_analog_inputs=inputs
+    )
+
+    assert hass.states.get("sensor.garden_thermometer").state == "-12.5"

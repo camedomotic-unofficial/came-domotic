@@ -185,6 +185,19 @@ The load shedding switch does **not** turn the appliance on or off. It only tell
 | Scenario status                | -                                  | -              | Reports Off, Triggered, or Active                                                                        |
 | Ping latency                   | Duration                           | ms             | Round-trip time to the CAME server (diagnostic, disabled by default)                                     |
 
+#### Unavailable and implausible readings
+
+While a zone thermostat or temperature probe is unpowered or unreachable (for example, during a mains power outage), the CAME server keeps answering but marks its temperature as unavailable. The affected sensors then show **unknown** instead of a value, so no bogus reading (such as 6116.6 &deg;C) reaches history, long-term statistics or automations. The same applies when the server leaves a reading out entirely.
+
+As a further safety net, values outside a physically plausible range are also shown as **unknown**:
+
+- **Temperature** (zone temperature, analog sensors and analog inputs): -50 to 100 &deg;C.
+- **Humidity** (analog sensors and analog inputs): 0 to 100 %.
+
+The climate entity stays available, but its current and target temperature show as unknown under the same rules. While the server reports the target temperature as unavailable, changing the zone's mode, preset or fan speed fails with an error, because the CAME server needs the current target temperature to apply those changes. Setting a new target temperature still works: it switches the zone to Manual mode with the value you choose.
+
+Sensors show the reading again as soon as the server reports a valid value.
+
 #### Energy meters
 
 Each CAME energy meter appears as its own device with a power sensor showing the instantaneous power on the measured line. The CAME server pushes a new reading whenever the measured power changes, so the sensor updates in real time. The raw `meter_type` and `produced` fields reported by the server are available as state attributes.
@@ -578,6 +591,7 @@ automation:
 
 - **Cover position**: The CAME API does not report cover position as a percentage. Only the motor direction (opening, closing, stopped) is available.
 - **Camera support**: The TVCC camera feature is not advertised in the server's feature list and is fetched best-effort. Flash (SWF) cameras are not supported for streaming.
+- **Unreachable thermostats and implausible readings**: Temperatures reported as unavailable, and temperature or humidity values outside a plausible range, show as unknown. While a zone's target temperature is unavailable, you can't change its mode, preset or fan speed, only set a new temperature (see [Unavailable and implausible readings](#unavailable-and-implausible-readings)).
 - **Thermoregulation temperature in Auto/Jolly mode**: The CAME server silently ignores temperature changes when a zone is in Auto or Jolly mode. The integration switches to Manual mode when you set a temperature to ensure the change takes effect.
 
 ## Troubleshooting

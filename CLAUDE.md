@@ -77,6 +77,7 @@ Uses **ruff** (formatter + linter), **mypy** (type checking), **bandit** (securi
 - **entity.py** - Two base `CoordinatorEntity` subclasses: `CameDomoticEntity` (gateway-level, common attributes) and `CameDomoticDeviceEntity` (per-device, with floor/room topology area resolution via `_get_suggested_area()`). Both check `coordinator.server_available` in their `available` property.
 - **models.py** - Data models: `CameDomoticServerData` (holds all device data dicts fetched from the server), `PingResult` (connected + latency).
 - **services.py** - Service actions for user management (add/delete user, change password) exposed to the HA service registry.
+- **validation.py** - Plausibility checks (`plausible_temperature()` -50..100 °C, `plausible_humidity()` 0..100 %) that turn out-of-range readings into `None`, so entities report `unknown`. A second safety net: aiocamedomotic (>= 1.17.0) already returns `None` for unavailable (`0xEEEE`) or missing readings.
 - **config_flow.py** - Setup flow (user step, DHCP discovery, reconfigure, reauth)
 - **const.py** - Domain name, defaults, long-poll constants (`RECONNECT_DELAY`, `UPDATE_THROTTLE_DELAY`; the server window and HTTP timeout use the aiocamedomotic defaults), session recycling (`SESSION_RECYCLE_THRESHOLD`), ping constants (`PING_UPDATE_INTERVAL`, `PING_UPDATE_INTERVAL_DISCONNECTED`), and `hash_keycode()` helper.
 
