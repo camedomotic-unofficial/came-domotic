@@ -302,6 +302,9 @@
     },
     "invalid_scenario_name": {
       "message": "Nome scenario {name} non valido: deve essere una stringa non vuota."
+    },
+    "thermo_zone_set_point_unavailable": {
+      "message": "Impossibile cambiare la modalità o la velocità del ventilatore della zona {zone}: la temperatura impostata attuale non è disponibile (il termostato potrebbe non essere raggiungibile). Imposta invece una temperatura."
     }
   }
 }

@@ -19,15 +19,15 @@ from custom_components.came_domotic.validation import (
         (-10.0, -10.0),
         (0.0, 0.0),
         (-50.0, -50.0),
-        (110.0, 110.0),
+        (100.0, 100.0),
         (-50.1, None),
-        (110.1, None),
-        (6116.6, None),  # raw 0xEEEE: thermostat unreachable
+        (100.1, None),
+        (6116.6, None),  # raw 0xEEEE decoded as a reading
         (None, None),
     ],
 )
 def test_plausible_temperature(value, expected):
-    """Test temperatures outside -50..110 °C are discarded."""
+    """Test temperatures outside -50..100 °C are discarded."""
     assert plausible_temperature(value) == expected
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, PropertyMock, patch
 
+from aiocamedomotic import TEMPERATURE_INVALID_RAW
 from aiocamedomotic.models import (
     AnalogSensorType,
     DigitalInputStatus,
@@ -36,6 +37,11 @@ _API_CLIENT = "custom_components.came_domotic.api.CameDomoticApiClient"
 _COORDINATOR = (
     "custom_components.came_domotic.coordinator.CameDomoticDataUpdateCoordinator"
 )
+
+
+def _raw_temperature(value):
+    """Encode a temperature as the server does (``0xEEEE`` when unavailable)."""
+    return TEMPERATURE_INVALID_RAW if value is None else int(value * 10)
 
 
 def _mock_thermo_zone(
@@ -83,8 +89,8 @@ def _mock_thermo_zone(
     zone.raw_data = {
         "act_id": act_id,
         "name": name,
-        "temp_dec": int(temperature * 10),
-        "set_point": int(set_point * 10),
+        "temp_dec": _raw_temperature(temperature),
+        "set_point": _raw_temperature(set_point),
         "mode": mode.value,
         "season": season.value,
         "status": status.value,

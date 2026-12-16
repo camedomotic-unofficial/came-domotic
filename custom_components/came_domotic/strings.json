@@ -217,6 +217,9 @@
     },
     "service_auth_error": {
       "message": "Authentication error with the CAME server: {error}"
+    },
+    "thermo_zone_set_point_unavailable": {
+      "message": "Cannot change the mode or fan speed of zone {zone}: its current target temperature is unavailable (the thermostat may be unreachable). Set a target temperature instead."
     }
   }
 }

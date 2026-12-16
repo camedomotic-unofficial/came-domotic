@@ -1,10 +1,11 @@
 """Plausibility checks for readings reported by the CAME Domotic server.
 
-The server sometimes reports placeholder values instead of a real reading, for
-example 6116.6 °C (raw ``0xEEEE``) while a zone thermostat is unpowered or
-unreachable. Values outside a physically plausible range are reported to Home
-Assistant as ``None`` (state ``unknown``) so they never reach history,
-long-term statistics or automations.
+aiocamedomotic already returns ``None`` for readings the server marks as
+unavailable (raw ``0xEEEE``, e.g. while a zone thermostat is unpowered or
+unreachable) or leaves out. These checks are a second safety net: any other
+value outside a physically plausible range is also reported to Home Assistant
+as ``None`` (state ``unknown``) so it never reaches history, long-term
+statistics or automations.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ _LOGGER = logging.getLogger(__name__)
 # Plausible range for temperatures, in °C. Wide enough for outdoor probes and
 # hydronic system sensors, narrow enough to reject server placeholder values.
 MIN_PLAUSIBLE_TEMPERATURE = -50.0
-MAX_PLAUSIBLE_TEMPERATURE = 110.0
+MAX_PLAUSIBLE_TEMPERATURE = 100.0
 
 # Plausible range for relative humidity, in %.
 MIN_PLAUSIBLE_HUMIDITY = 0.0
@@ -44,6 +45,4 @@ def plausible_temperature(value: float | None) -> float | None:
 
 def plausible_humidity(value: float | None) -> float | None:
     """Return the relative humidity in %, or ``None`` if it is not plausible."""
-    return _plausible(
-        value, MIN_PLAUSIBLE_HUMIDITY, MAX_PLAUSIBLE_HUMIDITY, "humidity"
-    )
+    return _plausible(value, MIN_PLAUSIBLE_HUMIDITY, MAX_PLAUSIBLE_HUMIDITY, "humidity")

@@ -18,6 +18,7 @@ import logging
 from typing import Any
 
 from aiocamedomotic.models import (
+    ThermoZone,
     ThermoZoneFanSpeed,
     ThermoZoneMode,
     ThermoZoneSeason,
@@ -33,9 +34,11 @@ from homeassistant.components.climate import (
 )
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import CameDomoticConfigEntry
+from .const import DOMAIN
 from .coordinator import CameDomoticDataUpdateCoordinator
 from .entity import CameDomoticDeviceEntity
 from .validation import plausible_temperature
@@ -55,6 +58,21 @@ _FAN_MODE_REVERSE: dict[str, ThermoZoneFanSpeed] = {
 }
 
 _PRESET_JOLLY = "Jolly"
+
+
+def _require_set_point(zone: ThermoZone) -> None:
+    """Raise if the zone has no valid set point.
+
+    Mode and fan speed changes resend the zone's current set point, so the
+    library refuses them while the thermostat is unreachable (set point
+    reported as unavailable). Setting a temperature still works.
+    """
+    if zone.set_point is None:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="thermo_zone_set_point_unavailable",
+            translation_placeholders={"zone": zone.name},
+        )
 
 
 async def async_setup_entry(
@@ -256,23 +274,24 @@ class CameDomoticClimate(CameDomoticDeviceEntity, ClimateEntity):
             return
 
         if hvac_mode == HVACMode.OFF:
-            await self.coordinator.api.async_set_thermo_zone_mode(
-                zone, ThermoZoneMode.OFF
-            )
+            await self._async_set_zone_mode(zone, ThermoZoneMode.OFF)
         elif hvac_mode in (HVACMode.HEAT, HVACMode.COOL):
-            await self.coordinator.api.async_set_thermo_zone_mode(
-                zone, ThermoZoneMode.MANUAL
-            )
+            await self._async_set_zone_mode(zone, ThermoZoneMode.MANUAL)
         elif hvac_mode == HVACMode.AUTO:
-            await self.coordinator.api.async_set_thermo_zone_mode(
-                zone, ThermoZoneMode.AUTO
-            )
+            await self._async_set_zone_mode(zone, ThermoZoneMode.AUTO)
         else:
             _LOGGER.warning(
                 "Unhandled HVAC mode %s for zone act_id=%d",
                 hvac_mode,
                 self._act_id,
             )
+
+    async def _async_set_zone_mode(
+        self, zone: ThermoZone, mode: ThermoZoneMode
+    ) -> None:
+        """Change the zone mode, keeping its current set point."""
+        _require_set_point(zone)
+        await self.coordinator.api.async_set_thermo_zone_mode(zone, mode)
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set the target temperature.
@@ -315,6 +334,7 @@ class CameDomoticClimate(CameDomoticDeviceEntity, ClimateEntity):
             _LOGGER.warning("Unknown fan mode: %s", fan_mode)
             return
 
+        _require_set_point(zone)
         await self.coordinator.api.async_set_thermo_zone_fan_speed(zone, speed)
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
@@ -332,13 +352,9 @@ class CameDomoticClimate(CameDomoticDeviceEntity, ClimateEntity):
             return
 
         if preset_mode == _PRESET_JOLLY:
-            await self.coordinator.api.async_set_thermo_zone_mode(
-                zone, ThermoZoneMode.JOLLY
-            )
+            await self._async_set_zone_mode(zone, ThermoZoneMode.JOLLY)
         elif preset_mode == PRESET_NONE and zone.mode == ThermoZoneMode.JOLLY:
-            await self.coordinator.api.async_set_thermo_zone_mode(
-                zone, ThermoZoneMode.AUTO
-            )
+            await self._async_set_zone_mode(zone, ThermoZoneMode.AUTO)
 
     async def async_turn_on(self) -> None:
         """Turn on the climate entity by switching to AUTO mode."""
@@ -349,7 +365,7 @@ class CameDomoticClimate(CameDomoticDeviceEntity, ClimateEntity):
                 self._act_id,
             )
             return
-        await self.coordinator.api.async_set_thermo_zone_mode(zone, ThermoZoneMode.AUTO)
+        await self._async_set_zone_mode(zone, ThermoZoneMode.AUTO)
 
     async def async_turn_off(self) -> None:
         """Turn off the climate entity by switching to OFF mode."""
@@ -360,4 +376,4 @@ class CameDomoticClimate(CameDomoticDeviceEntity, ClimateEntity):
                 self._act_id,
             )
             return
-        await self.coordinator.api.async_set_thermo_zone_mode(zone, ThermoZoneMode.OFF)
+        await self._async_set_zone_mode(zone, ThermoZoneMode.OFF)

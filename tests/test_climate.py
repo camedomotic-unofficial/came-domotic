@@ -20,6 +20,7 @@ from homeassistant.components.climate import (
     HVACAction,
     HVACMode,
 )
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -455,15 +456,80 @@ async def test_target_temperature(hass):
     assert state.attributes["temperature"] == 23.0
 
 
-async def test_implausible_temperatures_are_none(hass):
-    """Test placeholder temperatures (raw 0xEEEE) are not reported."""
-    zones = [_mock_thermo_zone(1, "Zone A", 6116.6, set_point=6116.6)]
+async def test_unavailable_temperatures_are_none(hass):
+    """Test unavailable readings (thermostat unreachable) are reported as None."""
+    zones = [_mock_thermo_zone(1, "Zone A", None, set_point=None)]
     await _setup_entry(hass, mock_zones=zones)
 
     state = hass.states.get("climate.living_room_zone_a")
     assert state.state != "unavailable"
     assert state.attributes["current_temperature"] is None
     assert state.attributes["temperature"] is None
+
+
+async def test_implausible_temperatures_are_none(hass):
+    """Test out-of-range temperatures are not reported."""
+    zones = [_mock_thermo_zone(1, "Zone A", 150.0, set_point=-60.0)]
+    await _setup_entry(hass, mock_zones=zones)
+
+    state = hass.states.get("climate.living_room_zone_a")
+    assert state.state != "unavailable"
+    assert state.attributes["current_temperature"] is None
+    assert state.attributes["temperature"] is None
+
+
+@pytest.mark.parametrize(
+    ("service", "data"),
+    [
+        ("set_hvac_mode", {ATTR_HVAC_MODE: HVACMode.HEAT}),
+        ("set_hvac_mode", {ATTR_HVAC_MODE: HVACMode.OFF}),
+        ("set_fan_mode", {ATTR_FAN_MODE: "high"}),
+        ("set_preset_mode", {ATTR_PRESET_MODE: "Jolly"}),
+        ("turn_on", {}),
+        ("turn_off", {}),
+    ],
+)
+async def test_controls_rejected_without_set_point(hass, service, data):
+    """Test mode and fan changes fail clearly when the set point is unavailable."""
+    zones = [_mock_thermo_zone(1, "Zone A", None, set_point=None)]
+    config_entry = await _setup_entry(hass, mock_zones=zones)
+
+    api = config_entry.runtime_data.coordinator.api
+    api.async_set_thermo_zone_mode = AsyncMock()
+    api.async_set_thermo_zone_fan_speed = AsyncMock()
+
+    with pytest.raises(HomeAssistantError) as exc_info:
+        await hass.services.async_call(
+            "climate",
+            service,
+            {"entity_id": "climate.living_room_zone_a", **data},
+            blocking=True,
+        )
+
+    assert exc_info.value.translation_key == "thermo_zone_set_point_unavailable"
+    assert exc_info.value.translation_placeholders == {"zone": "Zone A"}
+    api.async_set_thermo_zone_mode.assert_not_awaited()
+    api.async_set_thermo_zone_fan_speed.assert_not_awaited()
+
+
+async def test_set_temperature_without_set_point(hass):
+    """Test a target temperature can still be set when the set point is unavailable."""
+    zones = [_mock_thermo_zone(1, "Zone A", None, set_point=None)]
+    config_entry = await _setup_entry(hass, mock_zones=zones)
+
+    api = config_entry.runtime_data.coordinator.api
+    api.async_set_thermo_zone_config = AsyncMock()
+
+    await hass.services.async_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.living_room_zone_a", ATTR_TEMPERATURE: 21.0},
+        blocking=True,
+    )
+
+    api.async_set_thermo_zone_config.assert_awaited_once_with(
+        zones[0], ThermoZoneMode.MANUAL, 21.0
+    )
 
 
 async def test_temperature_none_when_zone_missing(hass):
