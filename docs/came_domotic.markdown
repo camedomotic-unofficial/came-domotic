@@ -185,7 +185,7 @@ The load shedding switch does **not** turn the appliance on or off. It only tell
 | Scenario status                | -                                  | -              | Reports Off, Triggered, or Active                                                                        |
 | Ping latency                   | Duration                           | ms             | Round-trip time to the CAME server (diagnostic, disabled by default)                                     |
 
-Analog sensors and inputs are classified by the type and unit the server reports. Analog inputs whose unit is a variant of `C` (such as `°C` or `c`) are treated as temperatures too. Analog sensors of an unrecognized type with unit `C` are shown as temperatures in &deg;C. Any other unrecognized type or unit is shown as a generic sensor with the unit reported by the server.
+Analog sensors and inputs are classified by the type and unit the server reports. Analog inputs with unit `C`, and analog sensors of an unrecognized type with unit `C`, are shown as temperatures in &deg;C. Variants of `C` (such as `°C` or `c`) are treated the same way. Any other unrecognized type or unit is shown as a generic sensor with the unit reported by the server.
 
 #### Unavailable and implausible readings
 

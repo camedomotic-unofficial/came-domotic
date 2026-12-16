@@ -1177,3 +1177,36 @@ async def test_analog_sensor_unknown_type_celsius(hass):
         "test_analog_sensor_600_analog_unknown",
         "test_analog_sensor_601_analog_unknown",
     }
+
+
+@pytest.mark.parametrize(
+    ("unit", "raw_value", "expected"),
+    [
+        ("°C", 215.0, "21.5"),
+        ("c", 85.0, "8.5"),
+        (" C ", -125.0, "-12.5"),
+        ("°C", None, STATE_UNKNOWN),
+        ("°C", 6116.6, STATE_UNKNOWN),
+    ],
+)
+async def test_analog_sensor_unknown_type_celsius_unit_variant(
+    hass, unit, raw_value, expected
+):
+    """Test an unknown-type sensor with a 'C' variant is a scaled temperature.
+
+    aiocamedomotic only scales the exact unit 'C', so for variants the value
+    it returns is still in tenths.
+    """
+    sensors = [
+        _mock_analog_sensor(
+            602, "Probe", raw_value, unit=unit, sensor_type=AnalogSensorType.UNKNOWN
+        )
+    ]
+    await _setup_entry(
+        hass, mock_zones=[], mock_analog_sensors=sensors, mock_analog_inputs=[]
+    )
+
+    state = hass.states.get("sensor.probe")
+    assert state.state == expected
+    assert state.attributes["device_class"] == SensorDeviceClass.TEMPERATURE
+    assert state.attributes["unit_of_measurement"] == UnitOfTemperature.CELSIUS

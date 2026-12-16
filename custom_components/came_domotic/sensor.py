@@ -110,13 +110,14 @@ def _get_analog_sensor_description(
     known = ANALOG_SENSOR_DESCRIPTIONS.get(sensor.sensor_type)
     if known is not None:
         return known
-    if sensor.unit == "C":
-        # aiocamedomotic treats an unknown-type sensor with unit 'C' as a
-        # temperature (scaled from tenths of a degree), so describe it as one.
-        # The key stays 'analog_unknown' to keep the entity's unique ID.
+    if _normalize_unit(sensor.unit) == "c":
+        # An unknown-type sensor in degrees Celsius ('C' or a variant such as
+        # '°C') is a temperature, so describe it as one. The key stays
+        # 'analog_unknown' to keep the entity's unique ID.
         return replace(
             ANALOG_SENSOR_DESCRIPTIONS[AnalogSensorType.TEMPERATURE],
             key="analog_unknown",
+            value_fn=_analog_celsius,
         )
     return CameDomoticAnalogSensorDescription(
         key="analog_unknown",
@@ -133,15 +134,17 @@ class CameDomoticAnalogInputDescription(SensorEntityDescription):
     value_fn: Callable[[AnalogIn], float | None]
 
 
-def _analog_input_celsius(analog_input: AnalogIn) -> float | None:
-    """Return an analog input's temperature in °C, or ``None``.
+def _analog_celsius(device: AnalogSensor | AnalogIn) -> float | None:
+    """Return a Celsius analog reading in °C, or ``None``.
 
-    Temperatures travel in tenths of a degree. aiocamedomotic scales them only
-    when the unit is exactly 'C'; variants matched here through
-    :func:`_normalize_unit` (e.g. '°C', 'c') are scaled by the integration.
+    For use on analog inputs and unknown-type analog sensors, whose unit
+    decides the scaling. Temperatures travel in tenths of a degree.
+    aiocamedomotic scales them only when the unit is exactly 'C'; variants
+    matched through :func:`_normalize_unit` (e.g. '°C', 'c') come back raw
+    and are scaled here.
     """
-    value = analog_input.value
-    if value is not None and analog_input.unit != "C":
+    value = device.value
+    if value is not None and device.unit != "C":
         value /= 10
     return plausible_temperature(value)
 
@@ -153,7 +156,7 @@ ANALOG_INPUT_DESCRIPTIONS: dict[str, CameDomoticAnalogInputDescription] = {
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
-        value_fn=_analog_input_celsius,
+        value_fn=_analog_celsius,
     ),
     "%": CameDomoticAnalogInputDescription(
         key="analog_input_humidity",
