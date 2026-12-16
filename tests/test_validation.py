@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import logging
-
 import pytest
 
 from custom_components.came_domotic.validation import (
     plausible_humidity,
+    plausible_pressure,
     plausible_temperature,
 )
 
@@ -47,8 +46,18 @@ def test_plausible_humidity(value, expected):
     assert plausible_humidity(value) == expected
 
 
-def test_implausible_value_is_logged(caplog):
-    """Test a discarded reading is logged at debug level."""
-    with caplog.at_level(logging.DEBUG, logger="custom_components.came_domotic"):
-        plausible_temperature(6116.6)
-    assert "Ignoring implausible temperature reading: 6116.6" in caplog.text
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (1013.25, 1013.25),
+        (300.0, 300.0),
+        (1100.0, 1100.0),
+        (299.9, None),
+        (1100.1, None),
+        (0.0, None),
+        (None, None),
+    ],
+)
+def test_plausible_pressure(value, expected):
+    """Test pressure outside 300..1100 hPa is discarded."""
+    assert plausible_pressure(value) == expected

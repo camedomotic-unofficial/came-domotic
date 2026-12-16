@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, PropertyMock, patch
 
-from aiocamedomotic import TEMPERATURE_INVALID_RAW
+from aiocamedomotic import ANALOG_INVALID_RAW
 from aiocamedomotic.models import (
     AnalogSensorType,
     DigitalInputStatus,
@@ -41,7 +41,7 @@ _COORDINATOR = (
 
 def _raw_temperature(value):
     """Encode a temperature as the server does (``0xEEEE`` when unavailable)."""
-    return TEMPERATURE_INVALID_RAW if value is None else int(value * 10)
+    return ANALOG_INVALID_RAW if value is None else int(value * 10)
 
 
 def _mock_thermo_zone(

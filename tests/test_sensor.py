@@ -1082,3 +1082,98 @@ async def test_analog_input_negative_temperature(hass):
     )
 
     assert hass.states.get("sensor.garden_thermometer").state == "-12.5"
+
+
+async def test_analog_pressure_implausible_values(hass):
+    """Test out-of-range pressure readings are reported as unknown."""
+    sensors = [
+        _mock_analog_sensor(
+            700, "Barometer", 5.0, unit="hPa", sensor_type=AnalogSensorType.PRESSURE
+        )
+    ]
+    inputs = [_mock_analog_input(902, "Barometer Input", 6116.6, unit="hPa")]
+    await _setup_entry(
+        hass, mock_zones=[], mock_analog_sensors=sensors, mock_analog_inputs=inputs
+    )
+
+    assert hass.states.get("sensor.barometer").state == STATE_UNKNOWN
+    assert hass.states.get("sensor.barometer_input").state == STATE_UNKNOWN
+
+
+async def test_analog_pressure_unavailable_values(hass):
+    """Test unavailable pressure readings (raw 0xEEEE) are reported as unknown."""
+    sensors = [
+        _mock_analog_sensor(
+            700, "Barometer", None, unit="hPa", sensor_type=AnalogSensorType.PRESSURE
+        )
+    ]
+    inputs = [_mock_analog_input(902, "Barometer Input", None, unit="hPa")]
+    await _setup_entry(
+        hass, mock_zones=[], mock_analog_sensors=sensors, mock_analog_inputs=inputs
+    )
+
+    assert hass.states.get("sensor.barometer").state == STATE_UNKNOWN
+    assert hass.states.get("sensor.barometer_input").state == STATE_UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("unit", "raw_value", "expected"),
+    [
+        ("\u00b0C", 215.0, "21.5"),
+        ("c", 85.0, "8.5"),
+        (" C ", -125.0, "-12.5"),
+        ("\u00b0C", None, STATE_UNKNOWN),
+        ("\u00b0C", 6116.6, STATE_UNKNOWN),
+    ],
+)
+async def test_analog_input_temperature_unit_variant(hass, unit, raw_value, expected):
+    """Test temperature unit variants are scaled from tenths of a degree.
+
+    aiocamedomotic only scales the exact unit 'C', so for variants the value
+    it returns is still in tenths.
+    """
+    inputs = [_mock_analog_input(903, "Probe", raw_value, unit=unit)]
+    await _setup_entry(
+        hass, mock_zones=[], mock_analog_sensors=[], mock_analog_inputs=inputs
+    )
+
+    state = hass.states.get("sensor.probe")
+    assert state.state == expected
+    assert state.attributes["device_class"] == SensorDeviceClass.TEMPERATURE
+    assert state.attributes["unit_of_measurement"] == UnitOfTemperature.CELSIUS
+
+
+async def test_analog_sensor_unknown_type_celsius(hass):
+    """Test an unknown-type sensor with unit 'C' is exposed as a temperature.
+
+    aiocamedomotic already scales it to °C; the unique ID keeps the
+    'analog_unknown' key so existing entities are preserved.
+    """
+    sensors = [
+        _mock_analog_sensor(
+            600, "Mystery Probe", 21.5, unit="C", sensor_type=AnalogSensorType.UNKNOWN
+        ),
+        _mock_analog_sensor(
+            601, "Stuck Probe", 6116.6, unit="C", sensor_type=AnalogSensorType.UNKNOWN
+        ),
+    ]
+    config_entry = await _setup_entry(
+        hass, mock_zones=[], mock_analog_sensors=sensors, mock_analog_inputs=[]
+    )
+
+    state = hass.states.get("sensor.mystery_probe")
+    assert state.state == "21.5"
+    assert state.attributes["device_class"] == SensorDeviceClass.TEMPERATURE
+    assert state.attributes["unit_of_measurement"] == UnitOfTemperature.CELSIUS
+    assert hass.states.get("sensor.stuck_probe").state == STATE_UNKNOWN
+
+    registry = er.async_get(hass)
+    unique_ids = {
+        e.unique_id
+        for e in registry.entities.values()
+        if e.config_entry_id == config_entry.entry_id and "analog_sensor" in e.unique_id
+    }
+    assert unique_ids == {
+        "test_analog_sensor_600_analog_unknown",
+        "test_analog_sensor_601_analog_unknown",
+    }
