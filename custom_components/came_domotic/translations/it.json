@@ -305,6 +305,9 @@
     },
     "thermo_zone_set_point_unavailable": {
       "message": "Impossibile cambiare la modalità o la velocità del ventilatore della zona {zone}: la temperatura impostata attuale non è disponibile (il termostato potrebbe non essere raggiungibile). Imposta invece una temperatura."
+    },
+    "thermo_zone_mode_unknown": {
+      "message": "Impossibile cambiare la velocità del ventilatore della zona {zone}: la modalità attuale non è riconosciuta. Imposta prima una modalità HVAC."
     }
   }
 }

@@ -41,7 +41,7 @@ from . import CameDomoticConfigEntry
 from .const import DOMAIN
 from .coordinator import CameDomoticDataUpdateCoordinator
 from .entity import CameDomoticDeviceEntity
-from .validation import plausible_temperature
+from .validation import plausible_humidity, plausible_temperature
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,11 +63,14 @@ _PRESET_JOLLY = "Jolly"
 def _require_set_point(zone: ThermoZone) -> None:
     """Raise if the zone has no valid set point.
 
-    Mode and fan speed changes resend the zone's current set point, so the
-    library refuses them while the thermostat is unreachable (set point
-    reported as unavailable). Setting a temperature still works.
+    Mode and fan speed changes resend the zone's current set point. That is
+    refused while the set point is unavailable (the library reports it as
+    ``None`` while the thermostat is unreachable) or implausible, the same
+    cases in which the entity shows its target temperature as unknown, so a
+    bogus value is never written back to the server. Setting a temperature
+    still works.
     """
-    if zone.set_point is None:
+    if plausible_temperature(zone.set_point) is None:
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="thermo_zone_set_point_unavailable",
@@ -248,11 +251,11 @@ class CameDomoticClimate(CameDomoticDeviceEntity, ClimateEntity):
             return None
         return {
             "dehumidifier_enabled": zone.dehumidifier_enabled,
-            "dehumidifier_setpoint": zone.dehumidifier_setpoint,
-            "antifreeze": zone.antifreeze,
-            "t1": zone.t1,
-            "t2": zone.t2,
-            "t3": zone.t3,
+            "dehumidifier_setpoint": plausible_humidity(zone.dehumidifier_setpoint),
+            "antifreeze": plausible_temperature(zone.antifreeze),
+            "t1": plausible_temperature(zone.t1),
+            "t2": plausible_temperature(zone.t2),
+            "t3": plausible_temperature(zone.t3),
         }
 
     # --- Control methods ---
@@ -334,6 +337,14 @@ class CameDomoticClimate(CameDomoticDeviceEntity, ClimateEntity):
             _LOGGER.warning("Unknown fan mode: %s", fan_mode)
             return
 
+        # A fan speed change also resends the zone's current mode, which the
+        # library refuses when it does not recognize it.
+        if zone.mode == ThermoZoneMode.UNKNOWN:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="thermo_zone_mode_unknown",
+                translation_placeholders={"zone": zone.name},
+            )
         _require_set_point(zone)
         await self.coordinator.api.async_set_thermo_zone_fan_speed(zone, speed)
 

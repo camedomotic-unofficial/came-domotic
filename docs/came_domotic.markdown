@@ -185,16 +185,21 @@ The load shedding switch does **not** turn the appliance on or off. It only tell
 | Scenario status                | -                                  | -              | Reports Off, Triggered, or Active                                                                        |
 | Ping latency                   | Duration                           | ms             | Round-trip time to the CAME server (diagnostic, disabled by default)                                     |
 
+Analog sensors and inputs are classified by the type and unit the server reports. Analog inputs with unit `C`, and analog sensors of an unrecognized type with unit `C`, are shown as temperatures in &deg;C. Variants of `C` (such as `°C` or `c`) are treated the same way. Any other unrecognized type or unit is shown as a generic sensor with the unit reported by the server.
+
 #### Unavailable and implausible readings
 
-While a zone thermostat or temperature probe is unpowered or unreachable (for example, during a mains power outage), the CAME server keeps answering but marks its temperature as unavailable. The affected sensors then show **unknown** instead of a value, so no bogus reading (such as 6116.6 &deg;C) reaches history, long-term statistics or automations. The same applies when the server leaves a reading out entirely.
+While a zone thermostat or an analog probe is unpowered or unreachable (for example, during a mains power outage), the CAME server keeps answering but marks its reading as unavailable. This applies to temperature, humidity, pressure and generic analog readings alike. The affected sensors then show **unknown** instead of a value, so no bogus reading (such as 6116.6 &deg;C) reaches history, long-term statistics or automations. The same applies when the server leaves a reading out entirely.
 
 As a further safety net, values outside a physically plausible range are also shown as **unknown**:
 
 - **Temperature** (zone temperature, analog sensors and analog inputs): -50 to 100 &deg;C.
 - **Humidity** (analog sensors and analog inputs): 0 to 100 %.
+- **Pressure** (analog sensors and analog inputs): 300 to 1100 hPa.
 
-The climate entity stays available, but its current and target temperature show as unknown under the same rules. While the server reports the target temperature as unavailable, changing the zone's mode, preset or fan speed fails with an error, because the CAME server needs the current target temperature to apply those changes. Setting a new target temperature still works: it switches the zone to Manual mode with the value you choose.
+The climate entity stays available, but its current and target temperature show as unknown under the same rules. The same ranges apply to its `antifreeze`, `t1`, `t2` and `t3` temperature attributes and to its `dehumidifier_setpoint` humidity attribute, which are set to `null` when out of range. While the target temperature is unavailable or out of range, changing the zone's mode, preset or fan speed fails with an error, because the CAME server needs the current target temperature to apply those changes (and the integration does not resend an implausible one). Setting a new target temperature still works: it switches the zone to Manual mode with the value you choose.
+
+Changing the fan speed also fails with an error while the zone reports a mode that the integration doesn't recognize, because the change resends the zone's current mode. Set an HVAC mode first.
 
 Sensors show the reading again as soon as the server reports a valid value.
 
@@ -591,7 +596,7 @@ automation:
 
 - **Cover position**: The CAME API does not report cover position as a percentage. Only the motor direction (opening, closing, stopped) is available.
 - **Camera support**: The TVCC camera feature is not advertised in the server's feature list and is fetched best-effort. Flash (SWF) cameras are not supported for streaming.
-- **Unreachable thermostats and implausible readings**: Temperatures reported as unavailable, and temperature or humidity values outside a plausible range, show as unknown. While a zone's target temperature is unavailable, you can't change its mode, preset or fan speed, only set a new temperature (see [Unavailable and implausible readings](#unavailable-and-implausible-readings)).
+- **Unreachable thermostats and implausible readings**: Readings reported as unavailable, and temperature, humidity or pressure values outside a plausible range, show as unknown. While a zone's target temperature is unavailable or out of range, you can't change its mode, preset or fan speed, only set a new temperature (see [Unavailable and implausible readings](#unavailable-and-implausible-readings)).
 - **Thermoregulation temperature in Auto/Jolly mode**: The CAME server silently ignores temperature changes when a zone is in Auto or Jolly mode. The integration switches to Manual mode when you set a temperature to ensure the change takes effect.
 
 ## Troubleshooting

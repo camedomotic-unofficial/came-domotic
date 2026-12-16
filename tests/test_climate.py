@@ -489,9 +489,14 @@ async def test_implausible_temperatures_are_none(hass):
         ("turn_off", {}),
     ],
 )
-async def test_controls_rejected_without_set_point(hass, service, data):
-    """Test mode and fan changes fail clearly when the set point is unavailable."""
-    zones = [_mock_thermo_zone(1, "Zone A", None, set_point=None)]
+@pytest.mark.parametrize("set_point", [None, 6553.5])
+async def test_controls_rejected_without_set_point(hass, service, data, set_point):
+    """Test mode and fan changes fail clearly without a usable set point.
+
+    An unavailable or implausible set point is shown as unknown, so it must
+    not be resent to the server either.
+    """
+    zones = [_mock_thermo_zone(1, "Zone A", None, set_point=set_point)]
     config_entry = await _setup_entry(hass, mock_zones=zones)
 
     api = config_entry.runtime_data.coordinator.api
@@ -665,6 +670,30 @@ async def test_extra_state_attributes(hass):
     assert state.attributes["t1"] == 20.1
     assert state.attributes["t2"] == 19.8
     assert state.attributes["t3"] is None
+
+
+async def test_extra_state_attributes_implausible_values(hass):
+    """Test out-of-range attribute readings are reported as None."""
+    zones = [
+        _mock_thermo_zone(
+            1,
+            "Zone A",
+            20.0,
+            dehumidifier_setpoint=120.0,
+            antifreeze=-60.0,
+            t1=6553.5,
+            t2=150.0,
+            t3=19.5,
+        ),
+    ]
+    await _setup_entry(hass, mock_zones=zones)
+
+    state = hass.states.get("climate.living_room_zone_a")
+    assert state.attributes["dehumidifier_setpoint"] is None
+    assert state.attributes["antifreeze"] is None
+    assert state.attributes["t1"] is None
+    assert state.attributes["t2"] is None
+    assert state.attributes["t3"] == 19.5
 
 
 async def test_extra_state_attributes_none_when_zone_missing(hass):
@@ -971,6 +1000,31 @@ async def test_set_fan_mode_unknown(hass, caplog):
 
     coordinator.api.async_set_thermo_zone_fan_speed.assert_not_awaited()
     assert "Unknown fan mode: turbo_invalid" in caplog.text
+
+
+async def test_set_fan_mode_rejected_when_mode_unknown(hass):
+    """Test set_fan_mode fails clearly when the zone's mode is not recognized.
+
+    The fan speed change resends the current mode, which the library refuses
+    (with a ValueError) when it is UNKNOWN.
+    """
+    zones = [_mock_thermo_zone(1, "Zone A", 20.0, mode=ThermoZoneMode.UNKNOWN)]
+    config_entry = await _setup_entry(hass, mock_zones=zones)
+
+    api = config_entry.runtime_data.coordinator.api
+    api.async_set_thermo_zone_fan_speed = AsyncMock()
+
+    with pytest.raises(HomeAssistantError) as exc_info:
+        await hass.services.async_call(
+            "climate",
+            "set_fan_mode",
+            {"entity_id": "climate.living_room_zone_a", ATTR_FAN_MODE: "high"},
+            blocking=True,
+        )
+
+    assert exc_info.value.translation_key == "thermo_zone_mode_unknown"
+    assert exc_info.value.translation_placeholders == {"zone": "Zone A"}
+    api.async_set_thermo_zone_fan_speed.assert_not_awaited()
 
 
 # --- set_preset_mode ---

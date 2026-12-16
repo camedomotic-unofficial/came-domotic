@@ -220,6 +220,9 @@
     },
     "thermo_zone_set_point_unavailable": {
       "message": "Cannot change the mode or fan speed of zone {zone}: its current target temperature is unavailable (the thermostat may be unreachable). Set a target temperature instead."
+    },
+    "thermo_zone_mode_unknown": {
+      "message": "Cannot change the fan speed of zone {zone}: its current mode is not recognized. Set an HVAC mode first."
     }
   }
 }
