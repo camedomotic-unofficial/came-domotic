@@ -20,5 +20,5 @@
   "issue_tracker": "https://github.com/camedomotic-unofficial/came-domotic/issues",
   "requirements": ["aiocamedomotic==1.17.2"],
   "single_config_entry": false,
-  "version": "0.5.0"
+  "version": "0.5.1"
 }
