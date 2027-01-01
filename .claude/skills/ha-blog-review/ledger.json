@@ -21,10 +21,10 @@
       "url": "https://contributors.home-assistant.io/blog/2026/11/25/leave-readme-sections-out-of-the-marketplace/",
       "date": "2026-11-25",
       "title": "Leave part of your README out of the Marketplace",
-      "verdict": "watch",
-      "reason": "Optional: wrap the README 'Installation' section (HACS custom repository + manual steps) in <!-- ha-marketplace:exclude-start/end --> markers so the Marketplace page hides it. Harmless on older versions, no min-HA bump needed.",
+      "verdict": "done",
+      "reason": "README 'Installation' section (HACS custom repository + manual steps) wrapped in <!-- ha-marketplace:exclude-start/end --> markers so the Marketplace page hides it.",
       "ref": "#171",
-      "reviewed": "2026-12-03"
+      "reviewed": "2026-12-16"
     },
     {
       "url": "https://contributors.home-assistant.io/blog/2026/11/25/frontend-component-updates-2026.12/",

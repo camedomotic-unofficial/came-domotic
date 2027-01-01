@@ -32,6 +32,8 @@ Beyond entities, the integration provides **service actions** for recording, ren
 
 The integration automatically discovers which device types are available based on your server's configuration. It uses a push-based update mechanism (long-polling) for near-instant state updates.
 
+<!-- ha-marketplace:exclude-start -->
+
 ## Installation
 
 ### HACS (recommended)
@@ -62,6 +64,8 @@ config/
       manifest.json
       ...
 ```
+
+<!-- ha-marketplace:exclude-end -->
 
 ## Setup
 
