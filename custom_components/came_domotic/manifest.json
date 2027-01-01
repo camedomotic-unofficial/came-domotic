@@ -8,6 +8,7 @@
   ],
   "codeowners": ["@camedomotic-unofficial"],
   "config_flow": true,
+  "connectivity": ["network"],
   "dependencies": ["network"],
   "dhcp": [
     {
