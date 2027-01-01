@@ -2,6 +2,79 @@
   "feed": "https://contributors.home-assistant.io/blog/rss.xml",
   "posts": [
     {
+      "url": "https://contributors.home-assistant.io/blog/2026/12/18/platform-constants/",
+      "date": "2026-12-18",
+      "title": "Deprecated platform constants",
+      "verdict": "action-needed",
+      "reason": "Warns on HA 2027.1+. climate.py:28 imports ATTR_TEMPERATURE from components.climate (deprecated re-export): import it from homeassistant.const, possible now. light.py:17-18 imports ATTR_BRIGHTNESS/ATTR_RGB_COLOR: replace with LightServiceArgument, which is absent in 2026.10.0 and present in 2026.11.0 (checked core tags), so it needs min HA 2026.11. Same constants, plus ATTR_FAN_MODE/ATTR_HVAC_MODE/ATTR_PRESET_MODE, in tests/test_light.py and tests/test_climate.py.",
+      "deadline": "2028.2",
+      "reviewed": "2027-01-01"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/12/18/notify-entity-kwargs/",
+      "date": "2026-12-18",
+      "title": "Notify entity send message methods accept keyword arguments",
+      "verdict": "not-relevant",
+      "reason": "No notify platform.",
+      "reviewed": "2027-01-01"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/12/18/action-trigger-condition-fields-visible/",
+      "date": "2026-12-18",
+      "title": "Show action, trigger, and condition fields based on other fields",
+      "verdict": "not-relevant",
+      "reason": "Optional services.yaml feature. None of our service fields depends on the value of another field.",
+      "reviewed": "2027-01-01"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/12/17/radio-frequency-receiver-signal-callbacks/",
+      "date": "2026-12-17",
+      "title": "Radio frequency receiver signal callbacks now return a bool",
+      "verdict": "not-relevant",
+      "reason": "No radio frequency support.",
+      "reviewed": "2027-01-01"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/12/14/energy-preferences-websocket-api-changes/",
+      "date": "2026-12-14",
+      "title": "Energy preferences WebSocket API changes",
+      "verdict": "not-relevant",
+      "reason": "Energy dashboard preferences API. We only expose energy/power sensors and never read or write the preferences.",
+      "reviewed": "2027-01-01"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/12/09/oauth2-device-flow/",
+      "date": "2026-12-09",
+      "title": "OAuth 2.0 device authorization grant",
+      "verdict": "not-relevant",
+      "reason": "No OAuth: local username/password login.",
+      "reviewed": "2027-01-01"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/12/09/ingress-path-deprecation/",
+      "date": "2026-12-09",
+      "title": "X-Ingress-Path is deprecated in favor of X-Forwarded-Prefix",
+      "verdict": "not-relevant",
+      "reason": "Apps (ingress) only.",
+      "reviewed": "2027-01-01"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/12/04/diagnostics-issues-to-redact/",
+      "date": "2026-12-04",
+      "title": "Redact repair issue data in diagnostics",
+      "verdict": "not-relevant",
+      "reason": "No diagnostics.py and no repair issues created.",
+      "reviewed": "2027-01-01"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/12/03/marketplace-connectivity/",
+      "date": "2026-12-03",
+      "title": "Filter the Marketplace on connectivity",
+      "verdict": "watch",
+      "reason": "Optional: add \"connectivity\": [\"network\"] to manifest.json (local IP gateway; value checked in the documented list) so the Marketplace connectivity filter finds the integration. No min-HA bump needed.",
+      "reviewed": "2027-01-01"
+    },
+    {
       "url": "https://contributors.home-assistant.io/blog/2026/12/01/new-integrations-go-to-the-marketplace/",
       "date": "2026-12-01",
       "title": "New integrations now go to the Home Assistant Marketplace",
@@ -77,6 +150,14 @@
       "reviewed": "2026-12-03"
     },
     {
+      "url": "https://contributors.home-assistant.io/blog/2026/08/04/update-release-notes-messages/",
+      "date": "2026-11-14",
+      "title": "Translated release notes messages for update entities",
+      "verdict": "not-relevant",
+      "reason": "No update platform.",
+      "reviewed": "2027-01-01"
+    },
+    {
       "url": "https://contributors.home-assistant.io/blog/2026/11/13/update-failed-unreachable/",
       "date": "2026-11-13",
       "title": "Log unreachable devices at info level with UpdateFailedUnreachable",
@@ -100,6 +181,14 @@
       "verdict": "not-relevant",
       "reason": "No Bluetooth.",
       "reviewed": "2026-12-03"
+    },
+    {
+      "url": "https://contributors.home-assistant.io/blog/2026/11/04/repairs-flow-deprecations/",
+      "date": "2026-11-10",
+      "title": "Repairs flows now require use of context for initiation",
+      "verdict": "not-relevant",
+      "reason": "No repairs flow.",
+      "reviewed": "2027-01-01"
     },
     {
       "url": "https://contributors.home-assistant.io/blog/2026/11/09/button-event-types-revised/",
