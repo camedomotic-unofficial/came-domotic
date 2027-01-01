@@ -70,8 +70,9 @@
       "url": "https://contributors.home-assistant.io/blog/2026/12/03/marketplace-connectivity/",
       "date": "2026-12-03",
       "title": "Filter the Marketplace on connectivity",
-      "verdict": "watch",
-      "reason": "Optional: add \"connectivity\": [\"network\"] to manifest.json (local IP gateway; value checked in the documented list) so the Marketplace connectivity filter finds the integration. No min-HA bump needed.",
+      "verdict": "done",
+      "reason": "manifest.json declares connectivity [\"network\"] (local IP gateway).",
+      "ref": "#184",
       "reviewed": "2027-01-01"
     },
     {
